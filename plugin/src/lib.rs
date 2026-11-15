@@ -966,11 +966,12 @@ fn draw_page(ui: &mut egui::Ui, state: &mut ViewerState) {
     );
 
     let info = format!(
-        "maat {}/{}   {:.2} s   {:.0} bpm",
+        "maat {}/{}   {:.2} s   {:.0} bpm   v{}",
         idx + 1,
         manifest.measures.len(),
         pos,
-        state.shared.tempo.load(Ordering::Relaxed)
+        state.shared.tempo.load(Ordering::Relaxed),
+        env!("CARGO_PKG_VERSION")
     );
     painter.text(
         rect.left_top() + egui::vec2(8.0, 6.0),
