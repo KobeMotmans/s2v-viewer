@@ -424,10 +424,16 @@ fn start_export(
         let status_shared = shared.clone();
         let mut progress = move |line: &str| status_shared.set_status(line);
         match export::export(&req, &log, &mut progress) {
-            Ok(s) => log.line(&format!(
-                "export klaar: {} pagina's, {} maten, {:.1} s muziek in {:.1} s",
-                s.pages, s.measures, s.duration, s.seconds
-            )),
+            Ok(s) => {
+                log.line(&format!(
+                    "export klaar met MuseScore {}: {} pagina's, {} maten, {:.1} s muziek in {:.1} s",
+                    s.engine_major, s.pages, s.measures, s.duration, s.seconds
+                ));
+                shared.set_status(format!(
+                    "Export klaar (MuseScore {}): {} pagina's, {:.0} s",
+                    s.engine_major, s.pages, s.duration
+                ));
+            }
             Err(e) => {
                 log.line(&format!("EXPORT MISLUKT: {}", e.replace('\n', " | ")));
                 let first = e.lines().next().unwrap_or("onbekende fout").to_string();
@@ -998,6 +1004,8 @@ impl Plugin for Viewer {
                             } else {
                                 state.ui.score.clone()
                             });
+                            // Zodat je kunt zien welke build er echt draait.
+                            ui.small(format!("v{}", env!("CARGO_PKG_VERSION")));
                         });
                         ui.separator();
 

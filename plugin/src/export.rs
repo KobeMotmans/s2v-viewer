@@ -1602,6 +1602,8 @@ pub struct Summary {
     pub measures: usize,
     pub duration: f64,
     pub seconds: f64,
+    /// 3 of 4: welke MuseScore deze export deed.
+    pub engine_major: u32,
 }
 
 fn temp_dir(prefix: &str) -> Result<TempDir, String> {
@@ -1890,14 +1892,15 @@ pub fn export(
         measures: mpos.len(),
         duration,
         seconds,
+        engine_major: engine.major,
     };
     log.line(&format!(
         "KLAAR {} pagina's, {} maten, {duration:.1} s, {seconds:.1} s werk",
         summary.pages, summary.measures
     ));
     progress(&format!(
-        "Export klaar: {} pagina's, {} maten, {:.1} s",
-        summary.pages, summary.measures, duration
+        "Export klaar (MuseScore {}): {} pagina's, {} maten, {:.1} s",
+        summary.engine_major, summary.pages, summary.measures, duration
     ));
     Ok(summary)
 }
