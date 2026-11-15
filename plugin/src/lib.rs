@@ -610,7 +610,34 @@ impl ViewerState {
             let fp = self.dir.join(&p.file);
             match image::open(&fp) {
                 Ok(img) => {
-                    let rgba = img.to_rgba8();
+                    let mut rgba = img.to_rgba8();
+                    let (w, h) = (rgba.width(), rgba.height());
+                    if w > 4 && h > 4 {
+                        let corner = rgba.get_pixel(2, 2).0;
+                        let lum = 0.299 * corner[0] as f32
+                            + 0.587 * corner[1] as f32
+                            + 0.114 * corner[2] as f32;
+                        if textures.is_empty() {
+                            export::Log::new(&self.dir).line(&format!(
+                                "pagina {}: {w}x{h}, hoekkleur rgb({},{},{})",
+                                p.file, corner[0], corner[1], corner[2]
+                            ));
+                        }
+                        // MuseScore neemt bij het exporteren zijn weergavevoorkeuren
+                        // over: staat die op donker, dan komt er een donkere pagina
+                        // met lichte noten. De viewer wil papier, dus omdraaien.
+                        if lum < 96.0 {
+                            for px in rgba.pixels_mut() {
+                                px.0[0] = 255 - px.0[0];
+                                px.0[1] = 255 - px.0[1];
+                                px.0[2] = 255 - px.0[2];
+                            }
+                            export::Log::new(&self.dir).line(&format!(
+                                "pagina {} was donker (thema van MuseScore) - omgekeerd naar papier",
+                                p.file
+                            ));
+                        }
+                    }
                     let size = [rgba.width() as usize, rgba.height() as usize];
                     let raw = rgba.as_raw().clone();
                     let color = egui::ColorImage::from_rgba_unmultiplied(size, &raw);
