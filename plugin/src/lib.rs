@@ -194,10 +194,18 @@ pub struct PartMeta {
     pub name: String,
 }
 
+fn default_spatium() -> f32 {
+    1.764
+}
+
 #[derive(Clone, serde::Deserialize)]
 pub struct Manifest {
     pub page_w_mm: f32,
     pub page_h_mm: f32,
+    /// Maatruimte van MuseScore in mm; bepaalt hoeveel ruimte de clef aan het
+    /// begin van een systeem inneemt voordat de eerste noot begint.
+    #[serde(default = "default_spatium")]
+    pub spatium_mm: f32,
     pub duration: f64,
     pub pages: Vec<PageMeta>,
     pub measures: Vec<MeasureBox>,
@@ -247,6 +255,9 @@ struct UiSettings {
     muted: Vec<String>,
     plugin_audio: bool,
     volume: f32,
+    /// Noten licht op donker in plaats van zwart op wit.
+    #[serde(default)]
+    dark: bool,
 }
 
 impl Default for UiSettings {
@@ -257,6 +268,7 @@ impl Default for UiSettings {
             muted: Vec::new(),
             plugin_audio: false,
             volume: 0.7,
+            dark: false,
         }
     }
 }
@@ -626,17 +638,20 @@ impl ViewerState {
                             ));
                         }
                         // MuseScore neemt bij het exporteren zijn weergavevoorkeuren
-                        // over: staat die op donker, dan komt er een donkere pagina
-                        // met lichte noten. De viewer wil papier, dus omdraaien.
-                        if lum < 96.0 {
+                        // over, dus een donker thema levert lichte noten op donker.
+                        // De viewer toont papier, tenzij "donker" aanstaat.
+                        let is_dark = lum < 96.0;
+                        if is_dark != self.ui.dark {
                             for px in rgba.pixels_mut() {
                                 px.0[0] = 255 - px.0[0];
                                 px.0[1] = 255 - px.0[1];
                                 px.0[2] = 255 - px.0[2];
                             }
                             export::Log::new(&self.dir).line(&format!(
-                                "pagina {} was donker (thema van MuseScore) - omgekeerd naar papier",
-                                p.file
+                                "pagina {}: {} omgezet naar {}",
+                                p.file,
+                                if is_dark { "donker" } else { "licht" },
+                                if self.ui.dark { "donker" } else { "papier" }
                             ));
                         }
                     }
@@ -864,7 +879,8 @@ fn draw_page(ui: &mut egui::Ui, state: &mut ViewerState) {
     }
 
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, 0.0, egui::Color32::from_gray(24));
+    let bg = if state.ui.dark { 24 } else { 235 };
+    painter.rect_filled(rect, 0.0, egui::Color32::from_gray(bg));
 
     // Alle pagina's als één strook onder elkaar; alleen wat in beeld is tekenen.
     for (i, p) in state.sheet.iter().enumerate() {
@@ -887,7 +903,20 @@ fn draw_page(ui: &mut egui::Ui, state: &mut ViewerState) {
         painter.image(tex.id(), page_rect, uv, egui::Color32::WHITE);
     }
 
-    let cx_mm = m.x + m.w * frac;
+    // De eerste maat van een systeem begint met de clef (bij een TAB-staf de
+    // letters T/A/B). De cursor moet pas daarna beginnen, anders staat hij bij
+    // de maatlijn in plaats van op de eerste noot.
+    let vorige = idx.checked_sub(1).and_then(|i| manifest.measures.get(i));
+    let systeem_start = match vorige {
+        None => true,
+        Some(p) => p.page != m.page || (p.y - m.y).abs() > 2.0,
+    };
+    let inset_mm = if systeem_start {
+        (manifest.spatium_mm * 2.0).min(m.w * 0.3)
+    } else {
+        0.0
+    };
+    let cx_mm = m.x + inset_mm + (m.w - inset_mm) * frac;
     let cx = rect.left() + cx_mm * px_per_mm;
     let bar_w = (rect.width() * 0.005).clamp(2.0, 6.0);
     let top = rect.top() + (measure_y_mm - state.scroll_mm) * px_per_mm;
@@ -1127,6 +1156,12 @@ impl Plugin for Viewer {
                                 "v{} · onthouden per project",
                                 env!("CARGO_PKG_VERSION")
                             ));
+                            let mut dark = state.ui.dark;
+                            if ui.checkbox(&mut dark, "donker").changed() {
+                                state.ui.dark = dark;
+                                state.ui.save();
+                                state.load(ui.ctx());
+                            }
                         });
                         ui.separator();
 

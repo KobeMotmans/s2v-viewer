@@ -75,6 +75,10 @@ onthoudt elke track de zijne, zolang de host de pluginstatus opslaat (Waveform
 doet dat bij het opslaan van het project). Zonder opgeslagen projectstand valt
 hij terug op de laatst gebruikte score uit `ui.json`.
 
+De pagina's staan standaard als papier (zwart op wit). Met het vinkje **donker**
+in de kop worden ze omgedraaid, ook als MuseScore zelf in een donker thema
+exporteer­de.
+
 ## Installeren
 
 Kopieer `S2V Viewer.vst3` naar je VST3-map, bijvoorbeeld:

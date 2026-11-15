@@ -1802,6 +1802,11 @@ pub fn export(
             .collect();
         (times, dur, "berekend uit tempo en maatsoort")
     };
+    // De events geven de *start* van elke maat; de duur van de slotmaat valt
+    // daar buiten. Zonder dit eindigt de tijdlijn op de start van de laatste
+    // maat en wordt die maat overgeslagen.
+    let einde = score_timing(&info.mscx).ok().map(|(_, d)| d).unwrap_or(0.0);
+    let duration = duration.max(einde);
     log.line(&format!(
         "{n} maten, {duration:.1} s ({bron}), events {}",
         events.len()
@@ -1913,6 +1918,7 @@ pub fn export(
         "score": req.score,
         "page_w_mm": rounded(info.page_w_mm, 3),
         "page_h_mm": rounded(info.page_h_mm, 3),
+        "spatium_mm": rounded(style_val(&info.style, "Spatium", 1.764), 4),
         "duration": rounded(duration, 4),
         "pages": page_meta,
         "measures": measures,
