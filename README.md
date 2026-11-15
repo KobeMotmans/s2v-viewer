@@ -50,16 +50,30 @@ zichtbaarheidsvlag per staf (`<isStaffVisible>`) en een demp-instelling in
 (elf varianten getest, aantal pagina's bleef 15) en heeft een eigen dempontwerp
 (`<mute>` in `<Channel>`). Daarom doet de export het bij versie 3 anders:
 
-- **verbergen** = de partij wordt uit de werkversie verwijderd in plaats van
-  gemarkeerd (getest: 15 → 9 pagina's). De klank komt uit een aparte MIDI-export
-  van de volledige score, dus een verborgen partij kan gewoon blijven klinken;
+- **verbergen** = de noten van die partij gaan uit de werkversie en
+  `hideEmptyStaves` gaat aan, de eigen manier van MuseScore 3 (getest: partijen
+  1, 4 en 5 verborgen geeft 5 pagina's). Een partij uit het bestand halen laat
+  MuseScore 3 segfaulten (0xC0000005), dus dat doen we niet. De klank komt uit
+  een aparte MIDI-export van de volledige score, dus een verborgen partij kan
+  gewoon blijven klinken;
 - **dempen** = de noten van die partij worden uit de MIDI gehaald, net als bij
   versie 4;
 - een 3.x-bestand bevat elke partij twee keer (10 blokken voor 5 partijen); die
-dubbele worden herkend aan hun stafnummers en overgeslagen.
+dubbele worden herkend aan hun stafnummers en overgeslagen;
+- zo'n bestand bevat achteraan ook de losse partijen als extra
+  `<Score>`-blokken. Die worden uit de werkversie weggelaten: een `<Staff>` die
+  per ongeluk ook daaruit verdween liet MuseScore 3 crashen (0xC0000005).
 
 De melding noemt altijd het bestand, het formaat, welke MuseScore gevonden is en
 wat je kunt doen — geen "code 1" zonder uitleg.
+
+### Onthouden per project en track
+
+Score en partijschakelaars gaan mee in de pluginstatus van de host, niet in een
+gedeeld bestand. Zet je de plugin in twee tracks met elk een andere score, dan
+onthoudt elke track de zijne, zolang de host de pluginstatus opslaat (Waveform
+doet dat bij het opslaan van het project). Zonder opgeslagen projectstand valt
+hij terug op de laatst gebruikte score uit `ui.json`.
 
 ## Installeren
 

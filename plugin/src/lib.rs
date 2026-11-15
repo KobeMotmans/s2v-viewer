@@ -230,6 +230,16 @@ impl Manifest {
 // Instellingen die bij de gebruiker blijven (los van het project)
 // ---------------------------------------------------------------------------
 
+/// Wat de plugin in de pluginstatus van de host bewaart: per project/track welke
+/// score en welke partijen erbij hoorden. nih-plug schrijft dit bij het opslaan
+/// van het project mee en zet het bij het laden terug.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct Memory {
+    score: String,
+    hidden: Vec<String>,
+    muted: Vec<String>,
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct UiSettings {
     score: String,
@@ -452,12 +462,16 @@ fn start_export(
 struct ViewerParams {
     #[persist = "editor-state"]
     editor_state: Arc<EguiState>,
+    /// Per project/track onthouden welke score erbij hoort.
+    #[persist = "viewer-memory"]
+    memory: Arc<Mutex<Memory>>,
 }
 
 impl Default for ViewerParams {
     fn default() -> Self {
         Self {
             editor_state: EguiState::from_size(960, 700),
+            memory: Arc::new(Mutex::new(Memory::default())),
         }
     }
 }
@@ -471,6 +485,8 @@ struct ViewerState {
     egui_state: Arc<EguiState>,
     dir: PathBuf,
     ui: UiSettings,
+    /// Komt uit de pluginstatus van de host (per project/track).
+    memory: Arc<Mutex<Memory>>,
     manifest: Option<Manifest>,
     textures: Vec<egui::TextureHandle>,
     loaded_at: Option<SystemTime>,
@@ -487,12 +503,13 @@ struct ViewerState {
 }
 
 impl ViewerState {
-    fn new(shared: Arc<Shared>, egui_state: Arc<EguiState>) -> Self {
-        let st = Self {
+    fn new(shared: Arc<Shared>, egui_state: Arc<EguiState>, memory: Arc<Mutex<Memory>>) -> Self {
+        let mut st = Self {
             shared,
             egui_state,
             dir: data_dir(),
             ui: UiSettings::load(),
+            memory,
             manifest: None,
             textures: Vec::new(),
             loaded_at: None,
@@ -507,11 +524,47 @@ impl ViewerState {
             picker: Arc::new(Mutex::new(None)),
             picking: Arc::new(AtomicBool::new(false)),
         };
+        // Wat de host bij dit project bewaarde, gaat voor de laatst gebruikte score.
+        st.adopt_memory();
+        st.remember();
         export::Log::new(&st.dir).line(&format!(
             "--- S2V Viewer {} gestart ---",
             env!("CARGO_PKG_VERSION")
         ));
         st
+    }
+
+    /// Schrijf score en partijschakelaars naar de pluginstatus, zodat de host ze
+    /// bij dit project/deze track bewaart.
+    fn remember(&self) {
+        if let Ok(mut mem) = self.memory.lock() {
+            if mem.score != self.ui.score
+                || mem.hidden != self.ui.hidden
+                || mem.muted != self.ui.muted
+            {
+                mem.score = self.ui.score.clone();
+                mem.hidden = self.ui.hidden.clone();
+                mem.muted = self.ui.muted.clone();
+            }
+        }
+    }
+
+    /// Heeft de host net een project geladen, dan wint die opgeslagen stand van
+    /// ui.json. Geeft terug of er iets veranderde.
+    fn adopt_memory(&mut self) -> bool {
+        let Ok(mem) = self.memory.lock() else {
+            return false;
+        };
+        if mem.score.trim().is_empty() || mem.score == self.ui.score {
+            return false;
+        }
+        let (score, hidden, muted) = (mem.score.clone(), mem.hidden.clone(), mem.muted.clone());
+        drop(mem);
+        self.ui.score = score;
+        self.ui.hidden = hidden;
+        self.ui.muted = muted;
+        self.ui.save();
+        true
     }
 
     fn manifest_path(&self) -> PathBuf {
@@ -549,6 +602,7 @@ impl ViewerState {
         self.ui.muted.retain(|id| known.contains(id));
         if before != (self.ui.hidden.len(), self.ui.muted.len()) {
             self.ui.save();
+            self.remember();
         }
 
         let mut textures = Vec::with_capacity(man.pages.len());
@@ -869,6 +923,7 @@ fn draw_parts(ui: &mut egui::Ui, state: &mut ViewerState) {
     {
         state.dirty = false;
         state.ui.save();
+        state.remember();
         state.export_now(false);
     }
     ui.add_space(10.0);
@@ -943,9 +998,10 @@ impl Plugin for Viewer {
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         let shared = self.shared.clone();
         let editor_state = self.params.editor_state.clone();
+        let memory = self.params.memory.clone();
         create_egui_editor(
             editor_state.clone(),
-            ViewerState::new(shared, editor_state.clone()),
+            ViewerState::new(shared, editor_state.clone(), memory),
             |_ctx, _state| {},
             move |ctx, _setter, state| {
                 state.reload_if_changed(ctx);
@@ -960,6 +1016,12 @@ impl Plugin for Viewer {
                 if let Some(p) = picked {
                     state.ui.score = p.display().to_string();
                     state.ui.save();
+                    state.remember();
+                    state.dirty = false;
+                    state.export_now(false);
+                }
+                // Heeft de host net een project met een andere score geladen?
+                if state.adopt_memory() {
                     state.dirty = false;
                     state.export_now(false);
                 }
@@ -1005,7 +1067,10 @@ impl Plugin for Viewer {
                                 state.ui.score.clone()
                             });
                             // Zodat je kunt zien welke build er echt draait.
-                            ui.small(format!("v{}", env!("CARGO_PKG_VERSION")));
+                            ui.small(format!(
+                                "v{} · onthouden per project",
+                                env!("CARGO_PKG_VERSION")
+                            ));
                         });
                         ui.separator();
 

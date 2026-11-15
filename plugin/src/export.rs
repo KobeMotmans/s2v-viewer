@@ -637,9 +637,35 @@ fn style_val(style: &str, key: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
+/// Een MuseScore-bestand bevat naast de hoofdscoя ook de losse partijen
+/// ("Parts" in MuseScore): dat zijn extra `<Score>`-blokken achteraan, elk met
+/// hun eigen `<Part>` en `<Staff id="1">`. Die horen niet in de werkversie - we
+/// renderen de volledige partituur - maar ze mogen ook niet half blijven staan:
+/// een `<Staff>` die uit zo'n partituur verdween liet MuseScore 3 segfaulten
+/// (0xC0000005). Daarom blijft alleen het eerste `<Score>` over.
+fn strip_part_scores(txt: &str) -> String {
+    let Some(first) = txt.find("<Score>") else {
+        return txt.to_string();
+    };
+    let Some(rel) = txt[first + 7..].find("<Score>") else {
+        return txt.to_string();
+    };
+    let second = first + 7 + rel;
+    let Some(last_close) = txt.rfind("</Score>") else {
+        return txt.to_string();
+    };
+    if last_close <= second {
+        return txt.to_string();
+    }
+    let mut out = String::with_capacity(second + (txt.len() - last_close));
+    out.push_str(&txt[..second]);
+    out.push_str(&txt[last_close..]);
+    out
+}
+
 fn read_info(base: &Path) -> Result<Info, String> {
     let (files, name) = read_score(base)?;
-    let mscx = get(&files, &name).ok_or("hoofdpartituur niet leesbaar")?;
+    let mscx = strip_part_scores(&get(&files, &name).ok_or("hoofdpartituur niet leesbaar")?);
     let parts = get_parts(&mscx);
     let style = files
         .iter()
@@ -667,6 +693,29 @@ fn score_version(mscx: &str) -> f64 {
 // Werkversie: staves verbergen, partijen stil zetten
 // ---------------------------------------------------------------------------
 
+/// Zet een stijlwaarde (bijv. hideEmptyStaves) in de hoofdstyle, of vervangt
+/// hem als hij er al staat.
+fn set_style_flag(txt: &str, tag: &str, value: &str) -> String {
+    let pat = format!(r"<{tag}>[^<]*</{tag}>");
+    if let Ok(re) = regex::Regex::new(&pat) {
+        if re.is_match(txt) {
+            return re
+                .replace(txt, &format!("<{tag}>{value}</{tag}>"))
+                .to_string();
+        }
+    }
+    match txt.find("<Style>") {
+        Some(pos) => {
+            let mut out = String::with_capacity(txt.len() + 64);
+            out.push_str(&txt[..pos + 7]);
+            out.push_str(&format!("<{tag}>{value}</{tag}>"));
+            out.push_str(&txt[pos + 7..]);
+            out
+        }
+        None => txt.to_string(),
+    }
+}
+
 fn build_work(
     base: &Path,
     out: &Path,
@@ -677,42 +726,47 @@ fn build_work(
     log: &Log,
 ) -> Result<(), String> {
     let (mut files, name) = read_score(base)?;
-    let mut txt = get(&files, &name).ok_or("hoofdpartituur niet leesbaar")?;
+    let ruw = get(&files, &name).ok_or("hoofdpartituur niet leesbaar")?;
+    let mut txt = strip_part_scores(&ruw);
+    if txt.len() != ruw.len() {
+        log.line(&format!(
+            "     {} tekens aan losse partijen (extra <Score>) weggelaten",
+            ruw.len() - txt.len()
+        ));
+    }
     let hide_set: BTreeSet<&str> = hide.iter().map(|s| s.as_str()).collect();
     let mute_set: BTreeSet<&str> = mute.iter().map(|s| s.as_str()).collect();
 
     if !hide_set.is_empty() && remove_hidden {
-        // MuseScore 3 negeert de zichtbaarheid uit het bestand, maar een partij die
-        // er niet in staat wordt gewoon niet gerenderd. Daarom hier de partij
-        // helemaal weglaten: <Part>-blok plus de bijbehorende <Staff> in <Score>.
-        // (Getest: 15 -> 9 pagina's bij het weglaten van twee partijen.)
-        let re = regex::Regex::new(r#"(?s)<Part(?:\s+id="(\d+)")?>(.*?)</Part>"#).unwrap();
-        let mut weg_staffs: Vec<String> = Vec::new();
-        let mut result = String::with_capacity(txt.len());
-        let mut last = 0usize;
-        for (seq, c) in re.captures_iter(&txt).enumerate() {
-            let whole = c.get(0).unwrap();
-            // Een 3.x-bestand heeft geen id-attribuut; daar telt de volgorde.
-            let pid = c
-                .get(1)
-                .map(|m| m.as_str().to_string())
-                .unwrap_or_else(|| (seq + 1).to_string());
-            if !hide_set.contains(pid.as_str()) {
-                continue;
+        // MuseScore 3 negeert <isStaffVisible>0, en een partij uit het bestand
+        // halen laat de renderer segfaulten (0xC0000005). Wat wél werkt is de
+        // eigen manier van MuseScore: de noten van die staf weghalen en "lege
+        // staven verbergen" aanzetten. Getest: partijen 1, 4 en 5 verborgen
+        // geeft 5 pagina's, zonder crash, met de titel nog op zijn plek.
+        let mut staves: Vec<String> = Vec::new();
+        for p in &info.parts {
+            if hide_set.contains(p.id.as_str()) {
+                staves.extend(p.staves.iter().cloned());
             }
-            result.push_str(&txt[last..whole.start()]);
-            last = whole.end();
-            weg_staffs.extend(staff_ids(c.get(2).unwrap().as_str()));
         }
-        result.push_str(&txt[last..]);
-        txt = result;
-        for sid in weg_staffs {
+        let chord_re = regex::Regex::new(r"(?s)<Chord\b.*?</Chord>").unwrap();
+        let rest_re = regex::Regex::new(r"(?s)<Rest\b.*?</Rest>").unwrap();
+        for sid in &staves {
             let re_staff =
                 regex::Regex::new(&format!("(?s)<Staff id=\"{sid}\">.*?</Staff>")).unwrap();
-            txt = re_staff.replace(&txt, "").to_string();
+            txt = re_staff
+                .replace_all(&txt, |c: &regex::Captures<'_>| {
+                    let block = c.get(0).unwrap().as_str();
+                    chord_re
+                        .replace_all(&rest_re.replace_all(block, ""), "")
+                        .to_string()
+                })
+                .to_string();
         }
+        txt = set_style_flag(&txt, "hideEmptyStaves", "1");
+        txt = set_style_flag(&txt, "dontHideStavesInFirstSystem", "0");
         log.line(&format!(
-            "     {} partij(en) uit de werkversie verwijderd (MuseScore 3)",
+            "     {} partij(en) verborgen: noten weg + hideEmptyStaves (MuseScore 3)",
             hide_set.len()
         ));
     } else if !hide_set.is_empty() {

@@ -80,16 +80,30 @@ MuseScore 3 negeert <isStaffVisible>0 en <visible>0 in het <Staff> van een parti
 (elf varianten getest: aantal pagina's bleef 15). Daarom doet de export het bij
 versie 3 anders:
 
-  * verbergen = de partij wordt uit de werkversie verwijderd in plaats van
-    gemarkeerd (getest: 15 -> 9 pagina's bij twee partijen). De MIDI komt uit de
-    volledige score, dus een verborgen partij kan blijven klinken;
+  * verbergen = de noten van die partij gaan uit de werkversie en
+    <hideEmptyStaves>1</hideEmptyStaves> gaat aan, de eigen manier van MuseScore
+    3 (getest: partijen 1, 4 en 5 verborgen geeft 5 pagina's). Een partij uit het
+    bestand halen laat MuseScore 3 segfaulten (0xC0000005), dus dat doen we niet.
+    De MIDI komt uit de volledige score, dus een verborgen partij kan blijven
+    klinken;
   * dempen = de noten van die partij worden uit de MIDI gehaald, net als bij 4;
   * een 3.x-bestand bevat elke partij twee keer (10 <Part>-blokken voor 5
-    partijen, zonder id); de dubbele worden herkend aan hun stafnummers.
+    partijen, zonder id); de dubbele worden herkend aan hun stafnummers;
+  * zo'n bestand bevat achteraan ook de losse partijen als extra <Score>-blokken.
+    Die gaan uit de werkversie: een <Staff> die per ongeluk ook daaruit verdween
+    liet MuseScore 3 crashen (0xC0000005, access violation).
 
 De keuze maakt de export zelf (export.rs, pick_engine). De melding noemt het
 bestand, het formaat en de gevonden MuseScore, zodat je niet naar een "code 1"
 hoeft te raden.
+
+Onthouden per project en track
+------------------------------
+Score en partijschakelaars zitten in de pluginstatus van de host, niet in een
+gedeeld bestand. Twee tracks met elk een andere score onthouden dus elk de
+hunne, zolang de host de pluginstatus opslaat (Waveform doet dat bij het opslaan
+van het project). Zonder opgeslagen projectstand valt de plugin terug op de
+laatst gebruikte score uit ui.json.
 
 Logbestand
 ----------
