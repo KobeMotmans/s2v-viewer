@@ -199,6 +199,13 @@ pub fn pick_engine(file_version: f64) -> Result<Engine, String> {
     if let Some(e) = ms4 {
         return Ok(e);
     }
+    // MuseScore 3 mag een 3.x-bestand zelf lezen: verbergen gebeurt dan door de
+    // partij uit de werkversie te halen, dempen door de noten uit de MIDI te halen.
+    if file_version < 4.0 {
+        if let Some(e) = ms3 {
+            return Ok(e);
+        }
+    }
     let (formaat, reden) = if file_version >= 4.0 {
         (
             format!("Het bestand is een MuseScore {file_version:.1}-bestand."),
@@ -566,6 +573,8 @@ pub struct Part {
     pub id: String,
     pub name: String,
     pub instruments: Vec<String>,
+    /// De <Staff id="n">-nummers van deze partij (tabulatuur geeft er soms twee).
+    pub staves: Vec<String>,
 }
 
 pub struct Info {
@@ -595,15 +604,25 @@ fn inner(block: &str, tag: &str) -> Option<String> {
         .map(|c| c.get(1).unwrap().as_str().to_string())
 }
 
+fn staff_ids(block: &str) -> Vec<String> {
+    let re = regex::Regex::new(r#"<Staff id="(\d+)""#).unwrap();
+    re.captures_iter(block)
+        .map(|c| c.get(1).unwrap().as_str().to_string())
+        .collect()
+}
+
 fn get_parts(mscx: &str) -> Vec<Part> {
     let instr_re = regex::Regex::new(r#"<Instrument id="([^"]*)""#).unwrap();
     let mut out: Vec<Part> = Vec::new();
     for (seq, (pid, block)) in part_blocks(mscx).into_iter().enumerate() {
         let id = pid.unwrap_or_else(|| (seq + 1).to_string());
-        // Een 3.x-bestand kan dezelfde <Part> twee keer bevatten (partituur en
-        // uittreksel); die tweede keer overslaan, anders staan partijen dubbel
-        // in het venster en klopt de koppeling met de MIDI niet meer.
-        if out.iter().any(|p| p.id == id) {
+        // Een 3.x-bestand bevat elke partij twee keer (partituur en uittreksel):
+        // 10 <Part>-blokken voor 5 partijen, zonder id-attribuut. Herkennen aan de
+        // stafnummers, want twee gitaren hebben dezelfde naam en hetzelfde
+        // instrument. Zonder deze stap staan partijen dubbel in het venster en
+        // klopt de koppeling met de MIDI niet.
+        let staves = staff_ids(&block);
+        if out.iter().any(|p| p.id == id || p.staves == staves) {
             continue;
         }
         let name = inner(&block, "trackName").unwrap_or_else(|| format!("Partij {id}"));
@@ -618,6 +637,7 @@ fn get_parts(mscx: &str) -> Vec<Part> {
             id,
             name,
             instruments,
+            staves,
         });
     }
     out
@@ -666,6 +686,7 @@ fn build_work(
     info: &Info,
     hide: &[String],
     mute: &[String],
+    remove_hidden: bool,
     log: &Log,
 ) -> Result<(), String> {
     let (mut files, name) = read_score(base)?;
@@ -673,7 +694,37 @@ fn build_work(
     let hide_set: BTreeSet<&str> = hide.iter().map(|s| s.as_str()).collect();
     let mute_set: BTreeSet<&str> = mute.iter().map(|s| s.as_str()).collect();
 
-    if !hide_set.is_empty() {
+    if !hide_set.is_empty() && remove_hidden {
+        // MuseScore 3 negeert de zichtbaarheid uit het bestand, maar een partij die
+        // er niet in staat wordt gewoon niet gerenderd. Daarom hier de partij
+        // helemaal weglaten: <Part>-blok plus de bijbehorende <Staff> in <Score>.
+        // (Getest: 15 -> 9 pagina's bij het weglaten van twee partijen.)
+        let re = regex::Regex::new(r#"(?s)<Part(?:\s+id="(\d+)")?>(.*?)</Part>"#).unwrap();
+        let mut weg_staffs: Vec<String> = Vec::new();
+        let mut result = String::with_capacity(txt.len());
+        let mut last = 0usize;
+        for c in re.captures_iter(&txt) {
+            let whole = c.get(0).unwrap();
+            let pid = c.get(1).map(|m| m.as_str()).unwrap_or("");
+            if !hide_set.contains(pid) {
+                continue;
+            }
+            result.push_str(&txt[last..whole.start()]);
+            last = whole.end();
+            weg_staffs.extend(staff_ids(c.get(2).unwrap().as_str()));
+        }
+        result.push_str(&txt[last..]);
+        txt = result;
+        for sid in weg_staffs {
+            let re_staff =
+                regex::Regex::new(&format!("(?s)<Staff id=\"{sid}\">.*?</Staff>")).unwrap();
+            txt = re_staff.replace(&txt, "").to_string();
+        }
+        log.line(&format!(
+            "     {} partij(en) uit de werkversie verwijderd (MuseScore 3)",
+            hide_set.len()
+        ));
+    } else if !hide_set.is_empty() {
         let re = regex::Regex::new(r#"(?s)<Part(?:\s+id="(\d+)")?>(.*?)</Part>"#).unwrap();
         let mut result = String::with_capacity(txt.len());
         let mut last = 0usize;
@@ -1667,7 +1718,8 @@ pub fn export(
     }
 
     let werk = wd.join("werk.mscz");
-    build_work(&base, &werk, &info, &hide_eff, &mute_eff, log)?;
+    let ms3 = engine.major == 3;
+    build_work(&base, &werk, &info, &hide_eff, &mute_eff, ms3, log)?;
 
     // 2. Pagina's.
     progress("2/5  Pagina's renderen...");
@@ -1711,10 +1763,14 @@ pub fn export(
     progress("4/5  MIDI exporteren...");
     let midi_path = req.outdir.join("score.mid");
     let _ = fs::remove_file(&midi_path);
+    // Voor MuseScore 3 komt de MIDI uit de volledige score: verborgen partijen
+    // zijn daar uit de werkversie verdwenen, maar moeten wel kunnen klinken.
+    // Welke partijen stil moeten zijn, halen we er zelf uit (zie hierboven).
+    let midi_src = if ms3 { &base } else { &werk };
     let args = vec![
         "-o".to_string(),
         midi_path.display().to_string(),
-        werk.display().to_string(),
+        midi_src.display().to_string(),
     ];
     let midi_res = run(log, &ms, &args, wd, Duration::from_secs(1800));
     let mut midi_name: Option<String> = None;

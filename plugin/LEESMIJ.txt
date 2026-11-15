@@ -54,31 +54,38 @@ zonder host kunt exporteren:
 
 Programma's vinden
 ------------------
-  MuseScore 4   eerst %S2V_MUSESCORE% (dwingend: dan wordt alleen dat programma
-                gebruikt), dan de gebruikelijke installatiemappen (Program Files
-                / LocalAppData / Programs), dan de PATH.
+  MuseScore     eerst %S2V_MUSESCORE% (dwingend: dan wordt alleen dat programma
+                gebruikt), dan MuseScore 4 en 3 in de gebruikelijke
+                installatiemappen (Program Files / LocalAppData / Programs), dan
+                de PATH.
   Soundfont     eerst %S2V_SOUNDFONT%, dan soundfont.sf3 in de datamap, dan de
                 sf3 die bij MuseScore ligt. Zonder soundfont werkt het
                 notenbeeld wel, maar de eigen klank niet; dat staat in het log.
 
-Waarom MuseScore 4 en niet 3
-----------------------------
-Een MuseScore 3-bestand wordt omgezet naar 4.x en dan gerenderd; dat werkt
-gewoon. Is er alleen MuseScore 3 gevonden, dan stopt de export met een melding
-in plaats van een half werkende weergave. Getest, geen aanname:
+MuseScore 3 en MuseScore 4
+--------------------------
+Beide werken, maar de export pakt ze anders aan omdat de bestandsformaten
+verschillen.
 
-  * een 3.x-bestand heeft geen partij-id's (10 <Part>-blokken zonder id in de
-    testscore), dus partijen zouden dubbel in het venster staan en niet meer aan
-    de MIDI gekoppeld kunnen worden;
-  * verbergen: <isStaffVisible>0 en <visible>0 in het <Staff> van de partij
-    veranderden niets - ook niet met 4 van de 5 partijen "verborgen" (15
-    pagina's, gelijk aan de onbewerkte score);
-  * dempen werkt in MuseScore 3 wel, maar via <mute>1</mute> in <Channel>;
-    onze export gebruikt audiosettings.json, en dat leest versie 3 niet.
+  MuseScore 4-bestand + MuseScore 4         werkt direct
+  MuseScore 3-bestand + MuseScore 4         wordt omgezet naar 4.x
+  MuseScore 3-bestand + alleen MuseScore 3  wordt direct gelezen
+  MuseScore 4-bestand + alleen MuseScore 3  duidelijke melding: 3 kan 4 niet lezen
+
+MuseScore 3 negeert <isStaffVisible>0 en <visible>0 in het <Staff> van een partij
+(elf varianten getest: aantal pagina's bleef 15). Daarom doet de export het bij
+versie 3 anders:
+
+  * verbergen = de partij wordt uit de werkversie verwijderd in plaats van
+    gemarkeerd (getest: 15 -> 9 pagina's bij twee partijen). De MIDI komt uit de
+    volledige score, dus een verborgen partij kan blijven klinken;
+  * dempen = de noten van die partij worden uit de MIDI gehaald, net als bij 4;
+  * een 3.x-bestand bevat elke partij twee keer (10 <Part>-blokken voor 5
+    partijen, zonder id); de dubbele worden herkend aan hun stafnummers.
 
 De keuze maakt de export zelf (export.rs, pick_engine). De melding noemt het
-bestand, het formaat, de gevonden MuseScore en de oplossing, zodat je niet naar
-een "code 1" hoeft te raden. MuseScore 4 mag naast versie 3 staan.
+bestand, het formaat en de gevonden MuseScore, zodat je niet naar een "code 1"
+hoeft te raden.
 
 Logbestand
 ----------

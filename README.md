@@ -24,29 +24,35 @@ toolchain nodig bij de gebruiker.
 |---|---|
 | Besturingssysteem | Windows x64 |
 | Host | een VST3-host, getest met Waveform 13 |
-| Renderaar | **MuseScore 4** (verplicht, zie hieronder) |
+| Renderaar | **MuseScore 3 of 4** (zie hieronder) |
 | Klank | een `.sf3`-soundfont (gezocht via `S2V_SOUNDFONT`, dan `soundfont.sf3` in de datamap, dan bij MuseScore) |
 
 Zonder soundfont werkt het notenbeeld gewoon; alleen "Plugin-audio" doet dan niets
 en zegt dat in het venster.
 
-### MuseScore 4, en waarom niet versie 3
+### MuseScore 3 en 4
 
 De plugin zoekt MuseScore via `S2V_MUSESCORE`, dan de gewone installatiemappen,
 dan `PATH`. Staat `S2V_MUSESCORE` gezet, dan wordt alleen dat programma gebruikt.
 
-Een MuseScore 3-bestand wordt automatisch omgezet naar 4.x en gerenderd. Is er
-**alleen** MuseScore 3 gevonden, dan stopt de export met een melding in plaats
-van een half werkende weergave. Dat is een testresultaat, geen aanname:
+| bestand | MuseScore 4 aanwezig | alleen MuseScore 3 |
+|---|---|---|
+| MuseScore 4-bestand | direct | **duidelijke foutmelding**: 3 kan 4 niet lezen |
+| MuseScore 3-bestand | omgezet naar 4.x | direct gelezen |
 
-- een 3.x-bestand heeft geen partij-id's, dus de partijen in het venster zouden
-dubbel staan en niet meer aan de MIDI te koppelen zijn;
-- verbergen: `<isStaffVisible>0</isStaffVisible>` en `<visible>0</visible>` in het
-  `<Staff>` van de partij veranderden niets aan het aantal pagina's (15, met 4 van
-  de 5 partijen "verborgen");
-- dempen werkt in MuseScore 3 wél, maar op een andere plek: `<mute>1</mute>` in
-  `<Channel>`. Onze export dempt via `audiosettings.json`, en dat leest versie 3
-  niet.
+MuseScore 3 en 4 werken allebei, maar anders. MuseScore 4 heeft een
+zichtbaarheidsvlag per staf (`<isStaffVisible>`) en een demp-instelling in
+`audiosettings.json`; die gebruikt de plugin daar. MuseScore 3 negeert beide
+(elf varianten getest, aantal pagina's bleef 15) en heeft een eigen dempontwerp
+(`<mute>` in `<Channel>`). Daarom doet de export het bij versie 3 anders:
+
+- **verbergen** = de partij wordt uit de werkversie verwijderd in plaats van
+  gemarkeerd (getest: 15 → 9 pagina's). De klank komt uit een aparte MIDI-export
+  van de volledige score, dus een verborgen partij kan gewoon blijven klinken;
+- **dempen** = de noten van die partij worden uit de MIDI gehaald, net als bij
+  versie 4;
+- een 3.x-bestand bevat elke partij twee keer (10 blokken voor 5 partijen); die
+dubbele worden herkend aan hun stafnummers en overgeslagen.
 
 De melding noemt altijd het bestand, het formaat, welke MuseScore gevonden is en
 wat je kunt doen — geen "code 1" zonder uitleg.
