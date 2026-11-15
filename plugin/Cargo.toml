@@ -1,0 +1,22 @@
+[package]
+name = "s2v_viewer"
+version = "0.4.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "s2v_export"
+path = "src/bin/s2v_export.rs"
+
+[dependencies]
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git" }
+nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+rustysynth-ext = { version = "1.5", features = ["sf3"] }
+regex = "1"
+flate2 = "1"
+crc32fast = "1"

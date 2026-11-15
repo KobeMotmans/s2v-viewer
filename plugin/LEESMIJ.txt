@@ -1,0 +1,158 @@
+S2V Viewer - VST3 voor Waveform
+===============================
+
+Wat hij doet
+------------
+Een audio-effect (2 in / 2 out, geen MIDI) dat de audio van Waveform ongewijzigd
+doorlaat, in zijn venster de score toont die bij de transportpositie hoort, en
+desgewenst zelf de ontbrekende partijen kan spelen.
+
+In het venster:
+  - Score kiezen...      bestandsdialoog (.mscz/.mscx); daarna wordt automatisch
+                         geexporteerd. De dialoog draait op een eigen thread via
+                         GetOpenFileNameW (comdlg32), dus zonder COM. Niet voor
+                         niets: de COM-dialoog van rfd liet Waveform crashen met
+                         0xC0000409 (fail-fast) zodra hij op de GUI-thread van de
+                         host opende. rfd is daarom weer verwijderd. De dialoog
+                         begint in de map van de laatst gekozen score.
+  - Opnieuw exporteren   forceert een nieuwe export, ook als er niets veranderd is
+  - Partijen            per partij twee vakjes:
+                             toon  = in het scorebeeld
+                             klank = in de export en dus in de MIDI
+                         Wijzigen zet "Niet toegepast"; met Toepassen wordt
+                         opnieuw geexporteerd (duurt even: MuseScore rendert)
+  - Eigen klank          "Plugin-audio" speelt de MIDI van de export mee, met
+                         volume. Bedoeld voor partijen die Waveform zelf niet
+                         heeft: zet die in Waveform stil en hier aan.
+  - Venster              vrij te vergroten door aan de rechteronderhoek te
+                         slepen (minimaal 480 x 320).
+
+De cursor volgt play, pauze, seek en loop; bij stilstand blijft de laatste
+positie staan.
+
+De pagina's worden als een doorlopende strook onder elkaar gezet. De lege
+paginamarges worden weggesneden (8 mm rond de systemen), zodat er bij een
+paginawissel geen gat van tientallen millimeters valt. Pagina 1 houdt zijn
+bovenkant, omdat daar de titel staat. De uitsnede gebeurt met de UV-coordinaten
+van de tekstuur; de PNG's blijven dus gewoon hele pagina's.
+
+Exporteren: geen Python meer
+----------------------------
+Alles wat de export doet zit in de plugin zelf, in Rust: mscz uitpakken en
+weer inpakken, partijen uitlezen, de werkversie maken, maatposities en tijden,
+MIDI-kanalen rechtzetten, opruimen en het manifest schrijven. Alleen MuseScore
+wordt nog gestart om notenbeeld, mpos en MIDI te maken - daar is geen
+alternatief voor.
+
+Dat betekent ook: geen Python-installatie nodig, en geen los script dat naast
+de plugin moet staan. Dezelfde code zit in `s2v_export.exe`, zodat je ook
+zonder host kunt exporteren:
+
+    s2v_export "H:\...\score.mscz"
+    s2v_export score.mscz --hide 4,5 --mute 4 --out "D:\uit"
+    s2v_export score.mscz --dpi 300
+
+Programma's vinden
+------------------
+  MuseScore 4   eerst %S2V_MUSESCORE%, dan de gebruikelijke installatiemappen
+                (Program Files / LocalAppData / Programs), dan de PATH.
+  Soundfont     eerst %S2V_SOUNDFONT%, dan soundfont.sf3 in de datamap, dan de
+                sf3 die bij MuseScore ligt. Zonder soundfont werkt het
+                notenbeeld wel, maar de eigen klank niet; dat staat in het log.
+
+Logbestand
+----------
+    %LOCALAPPDATA%\ScoreToVideo\log.txt        (draait om bij 512 kB naar log.1.txt)
+
+Elke export schrijft daar wat hij doet: welke score, welke partijen, welke
+MuseScore, elke gestarte opdracht met exitcode en tijdsduur, de laatste regels
+van stderr bij een fout, en de afloop. Bij een fout staat er één regel
+"EXPORT MISLUKT: ..." met de melding die je in het venster ziet.
+
+MuseScore geeft soms exitcode 1 terwijl het bestand er wel staat. Dat is geen
+fout: de export gaat door als de uitvoer bestaat en schrijft "LET OP ..." in
+het log. Alleen als de uitvoer ontbreekt, stopt de export met een melding.
+
+Data
+----
+    %LOCALAPPDATA%\ScoreToVideo\viewer.json     pagina's, maatkaders, tijden, partijen
+    %LOCALAPPDATA%\ScoreToVideo\page-N.png      de pagina's
+    %LOCALAPPDATA%\ScoreToVideo\score.mid       MIDI van de werkversie
+    %LOCALAPPDATA%\ScoreToVideo\ui.json         gekozen score, part-keuze, volume
+    %LOCALAPPDATA%\ScoreToVideo\log.txt         wat de export deed
+
+De plugin herlaadt viewer.json zodra het bestand nieuwer is. De export schrijft
+eerst viewer.json.tmp en zet dat daarna om, zodat de plugin nooit een half
+bestand inleest.
+
+Opruimen
+--------
+De export werkt in een eigen map in %TEMP% (s2v_view_...) en ruimt die altijd op,
+ook als hij met een fout stopt. Blijft er door een crash toch een map staan, dan
+ruimt de volgende export hem op als hij ouder dan een dag is - alleen mappen met
+die eigen naam, nooit iets anders. Pagina's van een vorige, grotere score worden
+bij elke export weggehaald, net als score.mid wanneer de MIDI niet gemaakt is.
+
+Snel opnieuw
+------------
+"Toepassen" en "Score kiezen" doen niets als de score, de part-keuze en de
+bestandsdatum precies hetzelfde zijn als bij de vorige export: dan blijft de
+bestaande uitvoer staan en verschijnt "Al bijgewerkt". "Opnieuw exporteren"
+forceert wel een nieuwe render.
+
+Partij-id's gelden per score
+----------------------------
+Wissel je van song, dan horen de id's van de vorige partijen niet meer bij de
+nieuwe score. Zulke id's worden genegeerd (met een regel in het log) in plaats
+van de export te laten mislukken, en ze worden uit ui.json opgeruimd zodra de
+nieuwe viewer.json geladen is.
+
+Hoe de eigen klank werkt
+------------------------
+Twee dingen die de export in de MIDI rechtzet voordat de plugin hem rendert:
+
+  1. Elk kanaal met noten krijgt een eigen kanaalnummer. MuseScore zet sommige
+     partijen op hetzelfde kanaal: in de testscore schreef de blokfluit zijn
+     programmawijziging (74, recorder) op kanaal 1, net als de leadgitaar (30,
+     distortion guitar). In een format-1 MIDI wint de laatste wijziging, waardoor
+     de gitaar als blokfluit klonk. De extra klankvarianten die MuseScore per
+     instrument meestuurt (harmonics, mute, jazz, ...) vervallen daarbij.
+  2. Partijen die op "klank uit" staan, verdwijnen uit de MIDI. MuseScore neemt
+     een stille partij namelijk gewoon mee. De meta-events (tempo, maatsoort)
+     blijven staan.
+
+De plugin rendert de MIDI bij het laden een keer offline naar mono samples met
+de SF3-soundfont (rustysynth-ext, sf3-feature) en leest tijdens het afspelen
+alleen nog de sample bij de transportpositie. Daardoor is het sample-exact,
+ook na seek en loop, en kost het vrijwel niets in de audiothread. Nadeel: het
+renders duurt even en kost geheugen (48 kHz mono, ~0,2 MB per seconde).
+
+Bouwen en installeren
+---------------------
+    ./plugin/build.sh
+
+Dat bouwt de plugin en `s2v_export.exe`, en zet de bundel in
+    %LOCALAPPDATA%\Programs\Common\VST3\S2V Viewer.vst3
+De binary in Contents/x86_64-win moet dezelfde naam hebben als de bundel,
+anders scant Waveform hem niet. Waveform scant bij het opstarten.
+
+Grenzen
+-------
+- Binnen een maat beweegt de cursor gelijkmatig over de maatbreedte; MuseScore
+  levert per maat een starttijd, geen nootposities.
+- De weergave toont het paginabeeld zoals MuseScore het renderde.
+- Partij "klank" uit betekent ook uit in de MIDI; visueel en auditief zijn dus
+  twee losse schakelaars, maar beide werken via dezelfde export.
+- Tempo/maatsoort zetten vanuit de plugin kan later via parameters.
+- Coördinaten worden op 0,001 mm afgerond; bij een waarde die precies op de
+  afrondingsgrens valt kan dat 1 micron verschillen van de oude Python-uitvoer.
+
+Toolchain (eenmalig, zonder admin)
+----------------------------------
+Rust staat er als x86_64-pc-windows-gnu. Die kan geen import-libraries maken
+zonder dlltool, en dlltool heeft een assembler nodig:
+
+  * C:\s2vbin\dlltool.exe + as.exe + DLL's  (dlltool uit rustup, as uit MSYS2)
+  * C:\msys64                               (draagbare MSYS2, alleen binutils)
+
+build.sh zet C:\s2vbin vooraan in de PATH.

@@ -1,0 +1,13 @@
+# Bouwuitvoer
+plugin/target/
+plugin/dist/
+
+# Binaries
+*.vst3
+*.dll
+*.exe
+*.pdb
+
+# Rommel
+Thumbs.db
+.DS_Store
