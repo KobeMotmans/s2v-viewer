@@ -693,29 +693,6 @@ fn score_version(mscx: &str) -> f64 {
 // Werkversie: staves verbergen, partijen stil zetten
 // ---------------------------------------------------------------------------
 
-/// Zet een stijlwaarde (bijv. hideEmptyStaves) in de hoofdstyle, of vervangt
-/// hem als hij er al staat.
-fn set_style_flag(txt: &str, tag: &str, value: &str) -> String {
-    let pat = format!(r"<{tag}>[^<]*</{tag}>");
-    if let Ok(re) = regex::Regex::new(&pat) {
-        if re.is_match(txt) {
-            return re
-                .replace(txt, &format!("<{tag}>{value}</{tag}>"))
-                .to_string();
-        }
-    }
-    match txt.find("<Style>") {
-        Some(pos) => {
-            let mut out = String::with_capacity(txt.len() + 64);
-            out.push_str(&txt[..pos + 7]);
-            out.push_str(&format!("<{tag}>{value}</{tag}>"));
-            out.push_str(&txt[pos + 7..]);
-            out
-        }
-        None => txt.to_string(),
-    }
-}
-
 fn build_work(
     base: &Path,
     out: &Path,
@@ -738,35 +715,77 @@ fn build_work(
     let mute_set: BTreeSet<&str> = mute.iter().map(|s| s.as_str()).collect();
 
     if !hide_set.is_empty() && remove_hidden {
-        // MuseScore 3 negeert <isStaffVisible>0, en een partij uit het bestand
-        // halen laat de renderer segfaulten (0xC0000005). Wat wél werkt is de
-        // eigen manier van MuseScore: de noten van die staf weghalen en "lege
-        // staven verbergen" aanzetten. Getest: partijen 1, 4 en 5 verborgen
-        // geeft 5 pagina's, zonder crash, met de titel nog op zijn plek.
-        let mut staves: Vec<String> = Vec::new();
+        // MuseScore 3 negeert <isStaffVisible>0, dus de partij moet echt uit de
+        // werkversie. Een <Part> zonder zijn <Staff> laat MuseScore 3 echter
+        // segfaulten (0xC0000005), en dat gebeurt ook zodra de stafnummers niet
+        // meer aansluitend zijn: de laatste partij weglaten gaat goed, de eerste
+        // niet. Daarom: blokken weghalen en de overgebleven staven opnieuw
+        // nummeren vanaf 1.
+        let mut weg_staffs: BTreeSet<String> = BTreeSet::new();
         for p in &info.parts {
             if hide_set.contains(p.id.as_str()) {
-                staves.extend(p.staves.iter().cloned());
+                weg_staffs.extend(p.staves.iter().cloned());
             }
         }
-        let chord_re = regex::Regex::new(r"(?s)<Chord\b.*?</Chord>").unwrap();
-        let rest_re = regex::Regex::new(r"(?s)<Rest\b.*?</Rest>").unwrap();
-        for sid in &staves {
+        // 1. De <Part>-blokken weg (3.x heeft geen id; daar telt de volgorde).
+        let re = regex::Regex::new(r#"(?s)<Part(?:\s+id="(\d+)")?>(.*?)</Part>"#).unwrap();
+        let mut result = String::with_capacity(txt.len());
+        let mut last = 0usize;
+        for (seq, c) in re.captures_iter(&txt).enumerate() {
+            let whole = c.get(0).unwrap();
+            let pid = c
+                .get(1)
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_else(|| (seq + 1).to_string());
+            if !hide_set.contains(pid.as_str()) {
+                continue;
+            }
+            result.push_str(&txt[last..whole.start()]);
+            last = whole.end();
+        }
+        result.push_str(&txt[last..]);
+        txt = result;
+        // 2. De bijbehorende <Staff>-blokken weg.
+        for sid in &weg_staffs {
             let re_staff =
                 regex::Regex::new(&format!("(?s)<Staff id=\"{sid}\">.*?</Staff>")).unwrap();
-            txt = re_staff
+            txt = re_staff.replace_all(&txt, "").to_string();
+        }
+        // 3. Wat overblijft aansluitend nummeren: 1, 2, 3, ...
+        let re_ids = regex::Regex::new(r#"<Staff id="(\d+)">"#).unwrap();
+        let mut map: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut next = 1u32;
+        for c in re_ids.captures_iter(&txt) {
+            let old: u32 = c.get(1).unwrap().as_str().parse().unwrap_or(0);
+            map.entry(old).or_insert_with(|| {
+                let v = next;
+                next += 1;
+                v
+            });
+        }
+        if map.iter().any(|(old, new)| old != new) {
+            txt = re_ids
                 .replace_all(&txt, |c: &regex::Captures<'_>| {
-                    let block = c.get(0).unwrap().as_str();
-                    chord_re
-                        .replace_all(&rest_re.replace_all(block, ""), "")
-                        .to_string()
+                    let old: u32 = c.get(1).unwrap().as_str().parse().unwrap_or(0);
+                    format!(
+                        "<Staff id=\"{}\">",
+                        map.get(&old).copied().unwrap_or(old)
+                    )
+                })
+                .to_string();
+            let re_link = regex::Regex::new(r"<linkedTo>(\d+)</linkedTo>").unwrap();
+            txt = re_link
+                .replace_all(&txt, |c: &regex::Captures<'_>| {
+                    let old: u32 = c.get(1).unwrap().as_str().parse().unwrap_or(0);
+                    format!(
+                        "<linkedTo>{}</linkedTo>",
+                        map.get(&old).copied().unwrap_or(old)
+                    )
                 })
                 .to_string();
         }
-        txt = set_style_flag(&txt, "hideEmptyStaves", "1");
-        txt = set_style_flag(&txt, "dontHideStavesInFirstSystem", "0");
         log.line(&format!(
-            "     {} partij(en) verborgen: noten weg + hideEmptyStaves (MuseScore 3)",
+            "     {} partij(en) uit de werkversie verwijderd, staven hernummerd (MuseScore 3)",
             hide_set.len()
         ));
     } else if !hide_set.is_empty() {

@@ -80,12 +80,12 @@ MuseScore 3 negeert <isStaffVisible>0 en <visible>0 in het <Staff> van een parti
 (elf varianten getest: aantal pagina's bleef 15). Daarom doet de export het bij
 versie 3 anders:
 
-  * verbergen = de noten van die partij gaan uit de werkversie en
-    <hideEmptyStaves>1</hideEmptyStaves> gaat aan, de eigen manier van MuseScore
-    3 (getest: partijen 1, 4 en 5 verborgen geeft 5 pagina's). Een partij uit het
-    bestand halen laat MuseScore 3 segfaulten (0xC0000005), dus dat doen we niet.
-    De MIDI komt uit de volledige score, dus een verborgen partij kan blijven
-    klinken;
+  * verbergen = de partij gaat uit de werkversie (<Part> plus de bijbehorende
+    <Staff>) en de overgebleven staven worden opnieuw genummerd vanaf 1 (getest:
+    partijen 1, 4 en 5 verborgen geeft 5 pagina's). Zonder hernummeren segfault
+    MuseScore 3 (0xC0000005) zodra de eerste partij weg is; de laatste partij
+    weglaten ging wel goed. De MIDI komt uit de volledige score, dus een
+    verborgen partij kan blijven klinken;
   * dempen = de noten van die partij worden uit de MIDI gehaald, net als bij 4;
   * een 3.x-bestand bevat elke partij twee keer (10 <Part>-blokken voor 5
     partijen, zonder id); de dubbele worden herkend aan hun stafnummers;

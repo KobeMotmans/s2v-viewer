@@ -50,12 +50,13 @@ zichtbaarheidsvlag per staf (`<isStaffVisible>`) en een demp-instelling in
 (elf varianten getest, aantal pagina's bleef 15) en heeft een eigen dempontwerp
 (`<mute>` in `<Channel>`). Daarom doet de export het bij versie 3 anders:
 
-- **verbergen** = de noten van die partij gaan uit de werkversie en
-  `hideEmptyStaves` gaat aan, de eigen manier van MuseScore 3 (getest: partijen
-  1, 4 en 5 verborgen geeft 5 pagina's). Een partij uit het bestand halen laat
-  MuseScore 3 segfaulten (0xC0000005), dus dat doen we niet. De klank komt uit
-  een aparte MIDI-export van de volledige score, dus een verborgen partij kan
-  gewoon blijven klinken;
+- **verbergen** = de partij gaat uit de werkversie (`<Part>` plus de
+  bijbehorende `<Staff>`) en de overgebleven staven worden opnieuw genummerd
+  vanaf 1 (getest: partijen 1, 4 en 5 verborgen geeft 5 pagina's). Zonder dat
+  hernummeren segfault MuseScore 3 (0xC0000005) zodra de eerste partij weg is;
+  alleen de laatste partij weglaten ging wel goed. De klank komt uit een aparte
+  MIDI-export van de volledige score, dus een verborgen partij kan gewoon
+  blijven klinken;
 - **dempen** = de noten van die partij worden uit de MIDI gehaald, net als bij
   versie 4;
 - een 3.x-bestand bevat elke partij twee keer (10 blokken voor 5 partijen); die
