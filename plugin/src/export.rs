@@ -622,7 +622,10 @@ fn get_parts(mscx: &str) -> Vec<Part> {
         // instrument. Zonder deze stap staan partijen dubbel in het venster en
         // klopt de koppeling met de MIDI niet.
         let staves = staff_ids(&block);
-        if out.iter().any(|p| p.id == id || p.staves == staves) {
+        if out
+            .iter()
+            .any(|p| p.id == id || (!staves.is_empty() && p.staves == staves))
+        {
             continue;
         }
         let name = inner(&block, "trackName").unwrap_or_else(|| format!("Partij {id}"));
@@ -703,10 +706,14 @@ fn build_work(
         let mut weg_staffs: Vec<String> = Vec::new();
         let mut result = String::with_capacity(txt.len());
         let mut last = 0usize;
-        for c in re.captures_iter(&txt) {
+        for (seq, c) in re.captures_iter(&txt).enumerate() {
             let whole = c.get(0).unwrap();
-            let pid = c.get(1).map(|m| m.as_str()).unwrap_or("");
-            if !hide_set.contains(pid) {
+            // Een 3.x-bestand heeft geen id-attribuut; daar telt de volgorde.
+            let pid = c
+                .get(1)
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_else(|| (seq + 1).to_string());
+            if !hide_set.contains(pid.as_str()) {
                 continue;
             }
             result.push_str(&txt[last..whole.start()]);
@@ -728,10 +735,13 @@ fn build_work(
         let re = regex::Regex::new(r#"(?s)<Part(?:\s+id="(\d+)")?>(.*?)</Part>"#).unwrap();
         let mut result = String::with_capacity(txt.len());
         let mut last = 0usize;
-        for c in re.captures_iter(&txt) {
+        for (seq, c) in re.captures_iter(&txt).enumerate() {
             let whole = c.get(0).unwrap();
-            let pid = c.get(1).map(|m| m.as_str()).unwrap_or("");
-            if !hide_set.contains(pid) {
+            let pid = c
+                .get(1)
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_else(|| (seq + 1).to_string());
+            if !hide_set.contains(pid.as_str()) {
                 continue;
             }
             let block = c.get(2).unwrap().as_str();
