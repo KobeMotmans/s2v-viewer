@@ -1808,6 +1808,24 @@ pub fn export(
     if mpos.is_empty() {
         return Err("Geen maatposities in de mpos-export.".to_string());
     }
+    // De klank komt bij MuseScore 3 uit de volledige score (score.mid), en een
+    // tempo- of maatsoortteken kan op een verborgen staf staan. De tijden komen
+    // daarom ook uit de volledige score; anders loopt de cursor naast de klank.
+    // (Gemeten: 120 in plaats van 210 bpm nadat de partij met het tempoteken was
+    // verborgen - de cursor ging daardoor bijna twee keer zo traag.)
+    let events = if ms3 && !hide_eff.is_empty() {
+        let (basis_mpos, basis_events) =
+            export_mpos(&ms, &base, &wd.join("basis.mpos"), log, wd)?;
+        if basis_mpos.len() == mpos.len() {
+            log.line("     tijden uit de volledige score (tempo en maatsoort bij de klank)");
+            basis_events
+        } else {
+            log.line("     LET OP tijden uit de werkversie: aantal maten verschilt");
+            events
+        }
+    } else {
+        events
+    };
     let n = mpos.len();
     let (times, duration, bron) = if events.len() * 10 >= n * 9 {
         let times: Vec<f64> = mpos.iter().map(|m| *events.get(&m.id).unwrap_or(&0.0)).collect();
