@@ -932,20 +932,29 @@ fn draw_page(ui: &mut egui::Ui, state: &mut ViewerState) {
         painter.image(tex.id(), page_rect, uv, egui::Color32::WHITE);
     }
 
-    // De eerste maat van een systeem begint met de clef (bij een TAB-staf de
-    // letters T/A/B). De cursor moet pas daarna beginnen, anders staat hij bij
-    // de maatlijn in plaats van op de eerste noot.
-    let vorige = idx.checked_sub(1).and_then(|i| manifest.measures.get(i));
-    let systeem_start = match vorige {
-        None => true,
-        Some(p) => p.page != m.page || (p.y - m.y).abs() > 2.0,
+    // De cursor loopt van de eerste noot van deze maat naar de eerste noot van
+    // de volgende maat, of naar de maatlijn als die op een nieuwe regel begint.
+    // De afstand van de maatlijn tot de eerste noot is uit de pagina-afbeelding
+    // gemeten: bij een systeemstart staat daar de clef (T/A/B, tot ~4,6 mm),
+    // binnen een systeem begint de eerste noot op ~2,8 mm.
+    let eerste_noot = |mm: &MeasureBox, i: usize| -> f32 {
+        let vorige = i.checked_sub(1).and_then(|k| manifest.measures.get(k));
+        let start = match vorige {
+            None => true,
+            Some(p) => p.page != mm.page || (p.y - mm.y).abs() > 2.0,
+        };
+        (manifest.spatium_mm * if start { 2.9 } else { 1.6 }).min(mm.w * 0.45)
     };
-    let inset_mm = if systeem_start {
-        (manifest.spatium_mm * 2.0).min(m.w * 0.3)
-    } else {
-        0.0
+    let x0 = m.x + eerste_noot(&m, idx);
+    let x1 = match manifest.measures.get(idx + 1) {
+        // Zelfde regel: doorlopen tot de eerste noot van de volgende maat.
+        Some(nm) if nm.page == m.page && (nm.y - m.y).abs() <= 2.0 => {
+            nm.x + eerste_noot(nm, idx + 1)
+        }
+        // Nieuwe regel of slotmaat: tot de maatlijn.
+        _ => m.x + m.w,
     };
-    let cx_mm = m.x + inset_mm + (m.w - inset_mm) * frac;
+    let cx_mm = x0 + (x1 - x0) * frac;
     let cx = rect.left() + cx_mm * px_per_mm;
     let bar_w = (rect.width() * 0.005).clamp(2.0, 6.0);
     let top = rect.top() + (measure_y_mm - state.scroll_mm) * px_per_mm;
