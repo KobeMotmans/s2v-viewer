@@ -638,19 +638,54 @@ impl ViewerState {
                             ));
                         }
                         // MuseScore neemt bij het exporteren zijn weergavevoorkeuren
-                        // over, dus een donker thema levert lichte noten op donker.
-                        // De viewer toont papier, tenzij "donker" aanstaat.
-                        let is_dark = lum < 96.0;
-                        if is_dark != self.ui.dark {
+                        // over, dus een donker thema levert lichte noten op donker -
+                        // soms met een transparante achtergrond. Daarom kijken we of
+                        // de *noten* licht zijn: bij een ondoorzichtige pagina is dat
+                        // het omgekeerde van de achtergrond, bij een transparante
+                        // pagina bepalen de zichtbare pixels het.
+                        let strokes_light = if corner[3] > 200 {
+                            lum < 96.0
+                        } else {
+                            let mut som = 0.0f32;
+                            let mut n = 0.0f32;
+                            for px in rgba.pixels() {
+                                if px.0[3] > 200 {
+                                    som += 0.299 * px.0[0] as f32
+                                        + 0.587 * px.0[1] as f32
+                                        + 0.114 * px.0[2] as f32;
+                                    n += 1.0;
+                                }
+                            }
+                            som / n.max(1.0) > 128.0
+                        };
+                        if strokes_light != self.ui.dark {
                             for px in rgba.pixels_mut() {
                                 px.0[0] = 255 - px.0[0];
                                 px.0[1] = 255 - px.0[1];
                                 px.0[2] = 255 - px.0[2];
                             }
+                        }
+                        // Dan op een echte achtergrond leggen: papier of donker.
+                        // Zo blijft de notatie leesbaar, ook als de export zelf
+                        // geen achtergrond meegaf.
+                        let papier: [u32; 3] = if self.ui.dark {
+                            [24, 24, 24]
+                        } else {
+                            [255, 255, 255]
+                        };
+                        for px in rgba.pixels_mut() {
+                            let a = px.0[3] as u32;
+                            for (c, p) in papier.iter().enumerate() {
+                                px.0[c] = ((px.0[c] as u32 * a + *p * (255 - a)) / 255) as u8;
+                            }
+                            px.0[3] = 255;
+                        }
+                        if textures.is_empty() {
                             export::Log::new(&self.dir).line(&format!(
-                                "pagina {}: {} omgezet naar {}",
+                                "pagina {}: {w}x{h}, hoek rgb({},{},{},a{}), noten {}, weergave {}",
                                 p.file,
-                                if is_dark { "donker" } else { "licht" },
+                                corner[0], corner[1], corner[2], corner[3],
+                                if strokes_light { "licht" } else { "donker" },
                                 if self.ui.dark { "donker" } else { "papier" }
                             ));
                         }
@@ -879,7 +914,7 @@ fn draw_page(ui: &mut egui::Ui, state: &mut ViewerState) {
     }
 
     let painter = ui.painter().with_clip_rect(rect);
-    let bg = if state.ui.dark { 24 } else { 235 };
+    let bg = if state.ui.dark { 24 } else { 255 };
     painter.rect_filled(rect, 0.0, egui::Color32::from_gray(bg));
 
     // Alle pagina's als één strook onder elkaar; alleen wat in beeld is tekenen.

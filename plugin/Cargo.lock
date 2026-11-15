@@ -1759,7 +1759,7 @@ dependencies = [
 
 [[package]]
 name = "s2v_viewer"
-version = "0.6.5"
+version = "0.6.6"
 dependencies = [
  "crc32fast",
  "flate2",
