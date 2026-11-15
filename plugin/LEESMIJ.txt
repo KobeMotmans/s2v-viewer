@@ -67,10 +67,14 @@ MuseScore 3 en MuseScore 4
 Beide werken, maar de export pakt ze anders aan omdat de bestandsformaten
 verschillen.
 
-  MuseScore 4-bestand + MuseScore 4         werkt direct
-  MuseScore 3-bestand + MuseScore 4         wordt omgezet naar 4.x
-  MuseScore 3-bestand + alleen MuseScore 3  wordt direct gelezen
-  MuseScore 4-bestand + alleen MuseScore 3  duidelijke melding: 3 kan 4 niet lezen
+  MuseScore 3-bestand + MuseScore 3          werkt direct (voorkeur: geen omzetting)
+  MuseScore 4-bestand + MuseScore 4          werkt direct
+  MuseScore 3-bestand + alleen MuseScore 4   wordt omgezet naar 4.x
+  MuseScore 4-bestand + alleen MuseScore 3   duidelijke melding: 3 kan 4 niet lezen
+
+Een 3.x-bestand gaat bij voorkeur naar MuseScore 3, ook als versie 4 ernaast
+staat: dan wordt er niets omgezet en blijft de layout zoals in je bestand. Wil
+je toch via versie 4 renderen, zet %S2V_MUSESCORE% op MuseScore4.exe.
 
 MuseScore 3 negeert <isStaffVisible>0 en <visible>0 in het <Staff> van een partij
 (elf varianten getest: aantal pagina's bleef 15). Daarom doet de export het bij

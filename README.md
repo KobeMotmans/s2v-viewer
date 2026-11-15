@@ -35,10 +35,14 @@ en zegt dat in het venster.
 De plugin zoekt MuseScore via `S2V_MUSESCORE`, dan de gewone installatiemappen,
 dan `PATH`. Staat `S2V_MUSESCORE` gezet, dan wordt alleen dat programma gebruikt.
 
-| bestand | MuseScore 4 aanwezig | alleen MuseScore 3 |
-|---|---|---|
-| MuseScore 4-bestand | direct | **duidelijke foutmelding**: 3 kan 4 niet lezen |
-| MuseScore 3-bestand | omgezet naar 4.x | direct gelezen |
+| bestand | beide geïnstalleerd | alleen MuseScore 3 | alleen MuseScore 4 |
+|---|---|---|---|
+| MuseScore 3-bestand | **MuseScore 3**, geen omzetting | MuseScore 3 | MuseScore 4 zet om naar 4.x |
+| MuseScore 4-bestand | MuseScore 4 | **foutmelding**: 3 kan 4 niet lezen | MuseScore 4 |
+
+Een 3.x-bestand gaat dus bij voorkeur naar MuseScore 3: dan wordt er niets
+omgezet en blijft de layout zoals in je bestand. Wil je toch via versie 4
+renderen, zet `S2V_MUSESCORE` op het pad van `MuseScore4.exe`.
 
 MuseScore 3 en 4 werken allebei, maar anders. MuseScore 4 heeft een
 zichtbaarheidsvlag per staf (`<isStaffVisible>`) en een demp-instelling in

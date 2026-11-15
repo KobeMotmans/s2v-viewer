@@ -186,52 +186,36 @@ pub fn musescore() -> Option<PathBuf> {
 
 /// Kies de MuseScore waarmee geëxporteerd wordt, of leg uit waarom het niet kan.
 ///
-/// MuseScore 4 is nodig, ook voor een 3.x-bestand: MuseScore 3 kent geen
-/// partij-id's, negeert de demp-instelling en verbergt geen staven (getest:
-/// <isStaffVisible> en <visible> doen daar niets). Met MuseScore 3 zou het
-/// venster partijen dubbel tonen en zouden de schakelaars stil niets doen - dan
-/// kan hij beter met een duidelijke melding stoppen.
+/// Een 3.x-bestand gaat bij voorkeur naar MuseScore 3: dat leest het zelf, dus
+/// geen omzetting, en verbergen werkt daar door de partij uit de werkversie te
+/// halen. Alleen als versie 3 ontbreekt, zet MuseScore 4 het bestand om. Een
+/// 4.x-bestand kan alleen MuseScore 4 aan.
 pub fn pick_engine(file_version: f64) -> Result<Engine, String> {
     let all = engines();
     let ms4 = all.iter().find(|e| e.major == 4).cloned();
     let ms3 = all.iter().find(|e| e.major == 3).cloned();
 
-    if let Some(e) = ms4 {
-        return Ok(e);
-    }
-    // MuseScore 3 mag een 3.x-bestand zelf lezen: verbergen gebeurt dan door de
-    // partij uit de werkversie te halen, dempen door de noten uit de MIDI te halen.
     if file_version < 4.0 {
         if let Some(e) = ms3 {
             return Ok(e);
         }
     }
-    let (formaat, reden) = if file_version >= 4.0 {
-        (
-            format!("Het bestand is een MuseScore {file_version:.1}-bestand."),
-            "MuseScore 3 kan geen MuseScore 4-bestanden openen.".to_string(),
-        )
-    } else {
-        (
-            format!("Het bestand is een MuseScore {file_version:.1}-bestand (ouder dan 4)."),
-            "Met MuseScore 3 zouden partijen dubbel in het venster staan (een 3.x-bestand heeft \
-             geen partij-id's) en werkt verbergen niet: MuseScore 3 negeert de zichtbaarheid uit \
-             het bestand (getest: acht varianten, aantal pagina's bleef gelijk). Dempen kan in \
-             versie 3 wel, maar op een andere plek in het bestand dan wij gebruiken."
-                .to_string(),
-        )
-    };
+    if let Some(e) = ms4 {
+        return Ok(e);
+    }
+    let formaat = format!("Het bestand is een MuseScore {file_version:.2}-bestand.");
     match ms3 {
         Some(e) => Err(format!(
-            "MuseScore 4 nodig, maar er is alleen MuseScore 3 gevonden:\n  {}\n\n{formaat}\n\n{reden}\n\n\
-             De plugin stopt daarom in plaats van een half werkende weergave te geven.\n\n\
-             Installeer MuseScore 4 (mag naast versie 3 staan), of zet S2V_MUSESCORE op het \
-             volledige pad van MuseScore4.exe.",
+            "MuseScore 4 nodig, maar er is alleen MuseScore 3 gevonden:\n  {}\n\n{formaat}\n\n\
+             MuseScore 3 kan geen MuseScore 4-bestanden openen.\n\n\
+             Installeer MuseScore 4 (mag naast versie 3 staan), of sla het bestand in \
+             MuseScore op als MuseScore 3-bestand.",
             e.exe.display()
         )),
         None => Err(format!(
-            "MuseScore 4 nodig, maar er is geen MuseScore gevonden.\n\n{formaat}\n\n\
-             Installeer MuseScore 4, of zet S2V_MUSESCORE op het volledige pad van MuseScore4.exe."
+            "Er is geen MuseScore gevonden; die is nodig om de partituur te renderen.\n\n\
+             {formaat}\n\nInstalleer MuseScore 3 of 4, of zet S2V_MUSESCORE op het volledige \
+             pad van MuseScore3.exe of MuseScore4.exe."
         )),
     }
 }
@@ -1680,6 +1664,13 @@ pub fn export(
     if ver >= 4.0 {
         fs::copy(score, &base).map_err(|e| format!("{}: {e}", base.display()))?;
         log.line("formaat 4.x - geen omzetting nodig");
+    } else if engine.major == 3 {
+        // MuseScore 3 leest het bestand zelf; omzetten zou hier alleen maar de
+        // layout veranderen.
+        fs::copy(score, &base).map_err(|e| format!("{}: {e}", base.display()))?;
+        log.line(&format!(
+            "formaat {ver:.2} - MuseScore 3 leest dit bestand zelf, geen omzetting"
+        ));
     } else {
         log.line(&format!("formaat {ver:.2} - omzetten naar MuseScore 4"));
         progress("     omzetten naar MuseScore 4-formaat...");
