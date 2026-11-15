@@ -497,6 +497,7 @@ struct ViewerState {
     page_h_mm: f32,
     last_frame: Option<Instant>,
     last_check: Option<Instant>,
+    last_sync: Option<Instant>,
     dirty: bool,
     picker: Arc<Mutex<Option<PathBuf>>>,
     picking: Arc<AtomicBool>,
@@ -520,6 +521,7 @@ impl ViewerState {
             page_h_mm: 1.0,
             last_frame: None,
             last_check: None,
+            last_sync: None,
             dirty: false,
             picker: Arc::new(Mutex::new(None)),
             picking: Arc::new(AtomicBool::new(false)),
@@ -1033,6 +1035,33 @@ impl Plugin for Viewer {
             move |ctx, _setter, state| {
                 state.reload_if_changed(ctx);
                 state.sync_audio();
+
+                // Eens per seconde tijdens afspelen: waar staat de transporttijd,
+                // welke maat hoort daarbij en hoe lang duurde het frame? Zo is
+                // achteraf te zien of de cursor zelf traag is of de weergave.
+                if state.shared.playing.load(Ordering::Relaxed)
+                    && state
+                        .last_sync
+                        .map(|t| t.elapsed() > Duration::from_secs(1))
+                        .unwrap_or(true)
+                {
+                    state.last_sync = Some(Instant::now());
+                    let pos = state.shared.pos.load(Ordering::Relaxed);
+                    let frame_ms = ctx.input(|i| i.unstable_dt) * 1000.0;
+                    if let Some(m) = state.manifest.as_ref() {
+                        let idx = m.measure_at(pos).unwrap_or(0);
+                        let t0 = m.measures[idx].time;
+                        let t1 = m
+                            .measures
+                            .get(idx + 1)
+                            .map(|n| n.time)
+                            .unwrap_or(m.duration);
+                        export::Log::new(&state.dir).line(&format!(
+                            "sync: pos={pos:.3} maat={} t0={t0:.3} t1={t1:.3} frame={frame_ms:.1} ms",
+                            idx + 1
+                        ));
+                    }
+                }
 
                 // De dialoog draait op een eigen thread; hier alleen ophalen.
                 let picked = if state.picking.load(Ordering::Relaxed) {
