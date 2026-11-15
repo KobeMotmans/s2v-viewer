@@ -631,12 +631,6 @@ impl ViewerState {
                         let lum = 0.299 * corner[0] as f32
                             + 0.587 * corner[1] as f32
                             + 0.114 * corner[2] as f32;
-                        if textures.is_empty() {
-                            export::Log::new(&self.dir).line(&format!(
-                                "pagina {}: {w}x{h}, hoekkleur rgb({},{},{})",
-                                p.file, corner[0], corner[1], corner[2]
-                            ));
-                        }
                         // MuseScore neemt bij het exporteren zijn weergavevoorkeuren
                         // over, dus een donker thema levert lichte noten op donker -
                         // soms met een transparante achtergrond. Daarom kijken we of
