@@ -24,11 +24,29 @@ toolchain nodig bij de gebruiker.
 |---|---|
 | Besturingssysteem | Windows x64 |
 | Host | een VST3-host, getest met Waveform 13 |
-| Renderaar | **MuseScore 4** (gezocht via `S2V_MUSESCORE`, dan de gewone installatiemappen, dan `PATH`) |
+| Renderaar | **MuseScore 4** (verplicht, zie hieronder) |
 | Klank | een `.sf3`-soundfont (gezocht via `S2V_SOUNDFONT`, dan `soundfont.sf3` in de datamap, dan bij MuseScore) |
 
 Zonder soundfont werkt het notenbeeld gewoon; alleen "Plugin-audio" doet dan niets
 en zegt dat in het venster.
+
+### MuseScore 4, en waarom niet versie 3
+
+De plugin zoekt MuseScore via `S2V_MUSESCORE`, dan de gewone installatiemappen,
+dan `PATH`. Staat `S2V_MUSESCORE` gezet, dan wordt alleen dat programma gebruikt.
+
+Een MuseScore 3-bestand wordt automatisch omgezet naar 4.x en gerenderd. Is er
+**alleen** MuseScore 3 gevonden, dan stopt de export met een melding in plaats
+van een half werkende weergave. Dat is een testresultaat, geen aanname:
+
+- een 3.x-bestand heeft geen partij-id's, dus de partijen in het venster zouden
+dubbel staan en niet meer aan de MIDI te koppelen zijn;
+- `<isStaffVisible>` en `<visible>` doen in MuseScore 3 niets, dus "toon" zou
+stilzwijgend niets doen;
+- de demp-instelling (`audiosettings.json`) is van MuseScore 4.
+
+De melding noemt altijd het bestand, het formaat, welke MuseScore gevonden is en
+wat je kunt doen — geen "code 1" zonder uitleg.
 
 ## Installeren
 

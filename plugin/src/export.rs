@@ -95,36 +95,137 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 // MuseScore vinden
 // ---------------------------------------------------------------------------
 
-/// Zoekt het MuseScore-programma: eerst S2V_MUSESCORE, dan de gebruikelijke
-/// installatiemappen, dan de PATH. Zo is de plugin niet aan één pc gebonden.
-pub fn musescore() -> Option<PathBuf> {
+/// Een gevonden MuseScore: waar hij staat en welke hoofdversie het is.
+#[derive(Clone, Debug)]
+pub struct Engine {
+    pub exe: PathBuf,
+    pub major: u32,
+}
+
+fn major_of(path: &Path) -> u32 {
+    let text = path.to_string_lossy().to_lowercase();
+    if text.contains("musescore4") || text.contains("musescore 4") || text.contains("musescore-4") {
+        return 4;
+    }
+    if text.contains("musescore3") || text.contains("musescore 3") || text.contains("musescore-3") {
+        return 3;
+    }
+    0
+}
+
+/// Alle MuseScore-programma's die we kunnen vinden, 4 vooraan.
+/// S2V_MUSESCORE doet mee als dwingende keuze: staat die gezet, dan gebruiken we
+/// alleen dat programma (handig als er twee versies naast elkaar staan).
+pub fn engines() -> Vec<Engine> {
     let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut forced: Option<PathBuf> = None;
     if let Ok(p) = std::env::var("S2V_MUSESCORE") {
-        candidates.push(PathBuf::from(p));
+        let p = PathBuf::from(p);
+        if p.is_file() {
+            forced = Some(p.clone());
+        }
+        candidates.push(p);
     }
     for base in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
         if let Ok(v) = std::env::var(base) {
             let v = PathBuf::from(v);
-            candidates.push(v.join("MuseScore 4").join("bin").join("MuseScore4.exe"));
-            candidates.push(
-                v.join("Programs")
-                    .join("MuseScore 4")
-                    .join("bin")
-                    .join("MuseScore4.exe"),
-            );
+            for (dir, exe) in [
+                ("MuseScore 4", "MuseScore4.exe"),
+                ("MuseScore 3", "MuseScore3.exe"),
+                ("MuseScore4", "MuseScore4.exe"),
+                ("MuseScore3", "MuseScore3.exe"),
+            ] {
+                candidates.push(v.join(dir).join("bin").join(exe));
+                candidates.push(v.join("Programs").join(dir).join("bin").join(exe));
+            }
             candidates.push(v.join("MuseScore").join("bin").join("MuseScore4.exe"));
         }
     }
-    // Voormalige vaste plek van deze pc, als laatste redmiddel.
+    // Draagbare installaties (zoals op deze pc), als laatste redmiddel.
     candidates.push(PathBuf::from(
         r"C:\Users\kobem\Apps\MuseScore-4.7-Render\MuseScore 4\bin\MuseScore4.exe",
     ));
+    candidates.push(PathBuf::from(
+        r"C:\Users\kobem\Apps\MuseScore-3.7-Evolution\bin\MuseScore3Evo.exe",
+    ));
     if let Ok(path) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path) {
-            candidates.push(dir.join("MuseScore4.exe"));
+            for exe in ["MuseScore4.exe", "MuseScore3.exe", "MuseScore3Evo.exe"] {
+                candidates.push(dir.join(exe));
+            }
         }
     }
-    candidates.into_iter().find(|p| p.is_file())
+
+    let mut found: Vec<Engine> = Vec::new();
+    for c in candidates {
+        if !c.is_file() {
+            continue;
+        }
+        if forced.is_some() && forced.as_ref() != Some(&c) {
+            continue;
+        }
+        if found.iter().any(|e| e.exe == c) {
+            continue;
+        }
+        found.push(Engine {
+            major: major_of(&c),
+            exe: c,
+        });
+    }
+    found.sort_by_key(|e| match e.major {
+        4 => 0,
+        3 => 1,
+        _ => 2,
+    });
+    found
+}
+
+pub fn musescore() -> Option<PathBuf> {
+    engines().into_iter().next().map(|e| e.exe)
+}
+
+/// Kies de MuseScore waarmee geëxporteerd wordt, of leg uit waarom het niet kan.
+///
+/// MuseScore 4 is nodig, ook voor een 3.x-bestand: MuseScore 3 kent geen
+/// partij-id's, negeert de demp-instelling en verbergt geen staven (getest:
+/// <isStaffVisible> en <visible> doen daar niets). Met MuseScore 3 zou het
+/// venster partijen dubbel tonen en zouden de schakelaars stil niets doen - dan
+/// kan hij beter met een duidelijke melding stoppen.
+pub fn pick_engine(file_version: f64) -> Result<Engine, String> {
+    let all = engines();
+    let ms4 = all.iter().find(|e| e.major == 4).cloned();
+    let ms3 = all.iter().find(|e| e.major == 3).cloned();
+
+    if let Some(e) = ms4 {
+        return Ok(e);
+    }
+    let (formaat, reden) = if file_version >= 4.0 {
+        (
+            format!("Het bestand is een MuseScore {file_version:.1}-bestand."),
+            "MuseScore 3 kan geen MuseScore 4-bestanden openen.".to_string(),
+        )
+    } else {
+        (
+            format!("Het bestand is een MuseScore {file_version:.1}-bestand (ouder dan 4)."),
+            "Met MuseScore 3 zouden partijen dubbel in het venster staan (een 3.x-bestand heeft \
+             geen partij-id's) en zouden verbergen en dempen stil niets doen; die twee bestaan \
+             alleen in MuseScore 4."
+                .to_string(),
+        )
+    };
+    match ms3 {
+        Some(e) => Err(format!(
+            "MuseScore 4 nodig, maar er is alleen MuseScore 3 gevonden:\n  {}\n\n{formaat}\n\n{reden}\n\n\
+             De plugin stopt daarom in plaats van een half werkende weergave te geven.\n\n\
+             Installeer MuseScore 4 (mag naast versie 3 staan), of zet S2V_MUSESCORE op het \
+             volledige pad van MuseScore4.exe.",
+            e.exe.display()
+        )),
+        None => Err(format!(
+            "MuseScore 4 nodig, maar er is geen MuseScore gevonden.\n\n{formaat}\n\n\
+             Installeer MuseScore 4, of zet S2V_MUSESCORE op het volledige pad van MuseScore4.exe."
+        )),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -135,6 +236,7 @@ pub fn musescore() -> Option<PathBuf> {
 pub struct CmdResult {
     pub code: i32,
     pub stderr: String,
+    pub stdout: String,
     pub ms: u128,
 }
 
@@ -229,7 +331,28 @@ fn run(
     if !stdout.is_empty() {
         log.line(&format!("     stdout: {}", one_line(&stdout)));
     }
-    Ok(CmdResult { code, stderr, ms })
+    Ok(CmdResult {
+        code,
+        stderr,
+        stdout,
+        ms,
+    })
+}
+
+/// Melding van MuseScore: stderr, anders stdout. MuseScore 3 meldt een
+/// onleesbaar bestand namelijk op stdout, waardoor je anders een lege melding zag.
+fn first_text(res: &CmdResult) -> String {
+    let text = if !res.stderr.trim().is_empty() {
+        &res.stderr
+    } else {
+        &res.stdout
+    };
+    let text = one_line(text);
+    if text.is_empty() {
+        "(MuseScore gaf geen melding)".to_string()
+    } else {
+        text
+    }
 }
 
 fn one_line(s: &str) -> String {
@@ -473,9 +596,15 @@ fn inner(block: &str, tag: &str) -> Option<String> {
 
 fn get_parts(mscx: &str) -> Vec<Part> {
     let instr_re = regex::Regex::new(r#"<Instrument id="([^"]*)""#).unwrap();
-    let mut out = Vec::new();
+    let mut out: Vec<Part> = Vec::new();
     for (seq, (pid, block)) in part_blocks(mscx).into_iter().enumerate() {
         let id = pid.unwrap_or_else(|| (seq + 1).to_string());
+        // Een 3.x-bestand kan dezelfde <Part> twee keer bevatten (partituur en
+        // uittreksel); die tweede keer overslaan, anders staan partijen dubbel
+        // in het venster en klopt de koppeling met de MIDI niet meer.
+        if out.iter().any(|p| p.id == id) {
+            continue;
+        }
         let name = inner(&block, "trackName").unwrap_or_else(|| format!("Partij {id}"));
         let mut instruments: Vec<String> = instr_re
             .captures_iter(&block)
@@ -683,7 +812,7 @@ fn render_pages(ms: &Path, score: &Path, dir: &Path, dpi: u32, log: &Log, work: 
         return Err(format!(
             "MuseScore heeft geen pagina's gerenderd (code {}).\n{}",
             res.code,
-            one_line(&res.stderr)
+            first_text(&res)
         ));
     }
     if res.code != 0 {
@@ -738,7 +867,7 @@ fn export_mpos(
         return Err(format!(
             "mpos-export mislukt (code {}).\n{}",
             res.code,
-            one_line(&res.stderr)
+            first_text(&res)
         ));
     }
     if res.code != 0 {
@@ -1071,11 +1200,6 @@ pub fn normalize_midi_channels(
         return Ok(None);
     }
 
-    let silent: BTreeSet<usize> = if parts_count == Some(ntrks) {
-        silent_parts.iter().copied().collect()
-    } else {
-        BTreeSet::new()
-    };
 
     let mut pos = 8 + hlen;
     let mut parsed: Vec<Vec<Ev>> = Vec::with_capacity(ntrks);
@@ -1103,6 +1227,34 @@ pub fn normalize_midi_channels(
         }
         note_channels.push(seen);
     }
+
+    // MuseScore zet er soms een track zonder noten bij (tempo/meta), en MuseScore 3
+    // en 4 doen dat niet hetzelfde. Koppel daarom de tracks met noten, in volgorde,
+    // aan de partijen; alleen dan weten we zeker welke track bij een stille partij
+    // hoort. Klopt het aantal niet, dan blijft de MIDI ongemoeid.
+    let note_tracks: Vec<usize> = note_channels
+        .iter()
+        .enumerate()
+        .filter(|(_, ch)| !ch.is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    let mut warn = String::new();
+    let silent: BTreeSet<usize> = match parts_count {
+        Some(n) if note_tracks.len() == n => silent_parts
+            .iter()
+            .filter_map(|&p| note_tracks.get(p).copied())
+            .collect(),
+        _ => {
+            if !silent_parts.is_empty() {
+                warn = format!(
+                    "{} track(s) met noten voor {} partij(en): stille partijen zijn niet uit de MIDI gehaald",
+                    note_tracks.len(),
+                    parts_count.unwrap_or(0)
+                );
+            }
+            BTreeSet::new()
+        }
+    };
 
     let mut used: BTreeSet<u8> = BTreeSet::new();
     let mut mapping: Vec<BTreeMap<u8, u8>> = Vec::with_capacity(ntrks);
@@ -1190,10 +1342,15 @@ pub fn normalize_midi_channels(
         result.extend_from_slice(track);
     }
     fs::write(path, result).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(Some(format!(
+    let mut msg = format!(
         "kanalen rechtgezet: {changed} events verplaatst, {dropped} verwijderd, {} partij(en) stil in de MIDI",
         silent.len()
-    )))
+    );
+    if !warn.is_empty() {
+        msg.push_str("; ");
+        msg.push_str(&warn);
+    }
+    Ok(Some(msg))
 }
 
 // ---------------------------------------------------------------------------
@@ -1414,31 +1571,53 @@ pub fn export(
     fs::create_dir_all(req.outdir).map_err(|e| format!("{}: {e}", req.outdir.display()))?;
     sweep_old_temp(log);
 
-    let ms = musescore().ok_or_else(|| {
-        "MuseScore 4 niet gevonden. Installeer MuseScore 4 of zet S2V_MUSESCORE \
-         op het volledige pad van MuseScore4.exe."
-            .to_string()
+    // Eerst kijken welk formaat het bestand is, dan pas kiezen welke MuseScore
+    // erbij past - zo kan de melding zeggen wat er precies niet klopt.
+    let (files, name) = read_score(score).map_err(|e| {
+        format!(
+            "Kan de partituur niet lezen:\n  {}\n{e}\n\nIs dit een MuseScore-bestand (.mscz of .mscx)?",
+            score.display()
+        )
     })?;
+    let mscx_text = get(&files, &name)
+        .ok_or_else(|| format!("Het bestand bevat geen leesbare partituur ({name})."))?;
+    let ver = score_version(&mscx_text);
+    if ver <= 0.0 {
+        return Err(format!(
+            "Onbekend MuseScore-formaat in {}:\nDe partituur vermeldt geen versie.\n\
+             Open hem in MuseScore en sla hem opnieuw op.",
+            score.display()
+        ));
+    }
+
     log.line(&format!(
         "export gevraagd: {} (hide {:?}, mute {:?}, {} dpi)",
         req.score, req.hide, req.mute, req.dpi
     ));
-    log.line(&format!("musescore: {}", ms.display()));
+    log.line(&format!("bestand: MuseScore-formaat {ver:.2}"));
+
+    let engine = pick_engine(ver).map_err(|e| {
+        format!(
+            "{e}\n\nBestand: {}\nFormaat: MuseScore {ver:.2}",
+            score.display()
+        )
+    })?;
+    let ms = engine.exe.clone();
+    log.line(&format!(
+        "musescore: {} (hoofdversie {})",
+        ms.display(),
+        engine.major
+    ));
 
     let work = temp_dir("s2v_view_")?;
     let wd = &work.0;
-
-    // 1. Score naar 4.x-formaat (of gewoon kopiëren).
     let base = wd.join("basis.mscz");
-    let (files, name) = read_score(score)?;
-    let ver = get(&files, &name)
-        .map(|t| score_version(&t))
-        .unwrap_or(0.0);
+
     if ver >= 4.0 {
         fs::copy(score, &base).map_err(|e| format!("{}: {e}", base.display()))?;
-        log.line(&format!("formaat {ver} - geen omzetting nodig"));
+        log.line("formaat 4.x - geen omzetting nodig");
     } else {
-        log.line(&format!("formaat {ver} - omzetten naar MuseScore 4"));
+        log.line(&format!("formaat {ver:.2} - omzetten naar MuseScore 4"));
         progress("     omzetten naar MuseScore 4-formaat...");
         let args = vec![
             "-o".to_string(),
@@ -1448,9 +1627,10 @@ pub fn export(
         let res = run(log, &ms, &args, wd, Duration::from_secs(1800))?;
         if !base.exists() {
             return Err(format!(
-                "Omzetten naar MuseScore 4-formaat mislukt (code {}).\n{}",
+                "Omzetten naar MuseScore 4-formaat mislukt (code {}).\n{}\n\nBestand: {}",
                 res.code,
-                one_line(&res.stderr)
+                first_text(&res),
+                score.display()
             ));
         }
     }
@@ -1573,7 +1753,7 @@ pub fn export(
                 log.line(&format!(
                     "MIDI-export mislukt (code {}): {}",
                     res.code,
-                    one_line(&res.stderr)
+                    first_text(&res)
                 ));
                 progress("     MIDI-export mislukt; de plugin kan geen eigen klank maken.");
             }
