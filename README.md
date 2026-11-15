@@ -41,9 +41,12 @@ van een half werkende weergave. Dat is een testresultaat, geen aanname:
 
 - een 3.x-bestand heeft geen partij-id's, dus de partijen in het venster zouden
 dubbel staan en niet meer aan de MIDI te koppelen zijn;
-- `<isStaffVisible>` en `<visible>` doen in MuseScore 3 niets, dus "toon" zou
-stilzwijgend niets doen;
-- de demp-instelling (`audiosettings.json`) is van MuseScore 4.
+- verbergen: `<isStaffVisible>0</isStaffVisible>` en `<visible>0</visible>` in het
+  `<Staff>` van de partij veranderden niets aan het aantal pagina's (15, met 4 van
+  de 5 partijen "verborgen");
+- dempen werkt in MuseScore 3 wél, maar op een andere plek: `<mute>1</mute>` in
+  `<Channel>`. Onze export dempt via `audiosettings.json`, en dat leest versie 3
+  niet.
 
 De melding noemt altijd het bestand, het formaat, welke MuseScore gevonden is en
 wat je kunt doen — geen "code 1" zonder uitleg.

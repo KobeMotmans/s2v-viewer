@@ -70,9 +70,11 @@ in plaats van een half werkende weergave. Getest, geen aanname:
   * een 3.x-bestand heeft geen partij-id's (10 <Part>-blokken zonder id in de
     testscore), dus partijen zouden dubbel in het venster staan en niet meer aan
     de MIDI gekoppeld kunnen worden;
-  * <isStaffVisible> en <visible> doen in MuseScore 3 niets: met hide 4,5 bleef
-    het aantal pagina's 15, net als zonder verbergen;
-  * dempen gaat via audiosettings.json, en dat leest MuseScore 3 niet.
+  * verbergen: <isStaffVisible>0 en <visible>0 in het <Staff> van de partij
+    veranderden niets - ook niet met 4 van de 5 partijen "verborgen" (15
+    pagina's, gelijk aan de onbewerkte score);
+  * dempen werkt in MuseScore 3 wel, maar via <mute>1</mute> in <Channel>;
+    onze export gebruikt audiosettings.json, en dat leest versie 3 niet.
 
 De keuze maakt de export zelf (export.rs, pick_engine). De melding noemt het
 bestand, het formaat, de gevonden MuseScore en de oplossing, zodat je niet naar

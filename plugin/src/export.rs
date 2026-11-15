@@ -208,8 +208,9 @@ pub fn pick_engine(file_version: f64) -> Result<Engine, String> {
         (
             format!("Het bestand is een MuseScore {file_version:.1}-bestand (ouder dan 4)."),
             "Met MuseScore 3 zouden partijen dubbel in het venster staan (een 3.x-bestand heeft \
-             geen partij-id's) en zouden verbergen en dempen stil niets doen; die twee bestaan \
-             alleen in MuseScore 4."
+             geen partij-id's) en werkt verbergen niet: MuseScore 3 negeert de zichtbaarheid uit \
+             het bestand (getest: acht varianten, aantal pagina's bleef gelijk). Dempen kan in \
+             versie 3 wel, maar op een andere plek in het bestand dan wij gebruiken."
                 .to_string(),
         )
     };
