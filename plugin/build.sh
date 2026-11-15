@@ -43,3 +43,9 @@ cp "$DLL" "dist/$NAME.vst3/Contents/x86_64-win/$NAME.vst3" 2>/dev/null \
     || echo "  (dist niet bijgewerkt: bestand in gebruik)"
 
 echo "Klaar: $INSTALLED"
+
+# Draait Waveform nog, dan houdt die de oude module in het geheugen: een host
+# laadt een VST3 maar één keer per sessie. Sluit Waveform helemaal voor je test.
+if tasklist //FI "IMAGENAME eq Waveform.exe" 2>/dev/null | grep -qi "Waveform.exe"; then
+    echo "LET OP: Waveform draait nog. Sluit het volledig, anders blijft de oude versie actief."
+fi
