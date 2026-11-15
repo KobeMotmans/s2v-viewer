@@ -1804,9 +1804,18 @@ pub fn export(
     };
     // De events geven de *start* van elke maat; de duur van de slotmaat valt
     // daar buiten. Zonder dit eindigt de tijdlijn op de start van de laatste
-    // maat en wordt die maat overgeslagen.
+    // maat en wordt die maat overgeslagen. De lengte van de voorlaatste maat is
+    // de beste schatting voor de slotmaat: het tempo staat in de partituur.
     let einde = score_timing(&info.mscx).ok().map(|(_, d)| d).unwrap_or(0.0);
-    let duration = duration.max(einde);
+    let stap = match times.len() {
+        n if n >= 2 => (times[n - 1] - times[n - 2]).clamp(0.05, 30.0),
+        _ => 0.0,
+    };
+    let laatste = times.last().copied().unwrap_or(0.0);
+    let duration = duration.max(einde).max(laatste + stap);
+    log.line(&format!(
+        "tijdlijn: slotmaat start {laatste:.3} s, lengte {stap:.3} s, einde {duration:.3} s"
+    ));
     log.line(&format!(
         "{n} maten, {duration:.1} s ({bron}), events {}",
         events.len()
