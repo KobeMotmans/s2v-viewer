@@ -67,8 +67,8 @@ First export takes a few seconds per page, because MuseScore renders it.
 At the bottom of the window are two rows, MuseScore and Soundfont. They show
 which file is being used, or "not found" in red.
 
-- **Zoeken** searches again.
-- **Kiezen...** lets you point at `MuseScore4.exe`, `MuseScore3.exe` or an
+- **Search** searches again.
+- **Choose...** lets you point at `MuseScore4.exe`, `MuseScore3.exe` or an
   `.sf3`/`.sf2` yourself. The choice is remembered in `ui.json`.
 - **auto** clears the choice and goes back to searching.
 
