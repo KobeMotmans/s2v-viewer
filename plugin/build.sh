@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Bouwt de ScoreToVideo VST3 en installeert hem waar Waveform hem vindt.
-# Vereist: rustup (gnu-toolchain) + dlltool/as in C:\s2vbin (zie LEESMIJ.txt).
+# Builds the S2V Viewer VST3 and installs it in the shared VST3 folder.
+# Needs rustup (gnu toolchain) + dlltool/as in C:\s2vbin (see NOTES.txt).
 set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="/c/s2vbin:$PATH"
@@ -9,43 +9,52 @@ cargo build --release
 
 NAME="S2V Viewer"
 DLL="target/release/s2v_viewer.dll"
-# VST3-map van de huidige gebruiker. LOCALAPPDATA is een Windows-pad; bash wil
-# slashes, dus die zetten we om.
-VST3_ROOT="${LOCALAPPDATA:-$USERPROFILE/AppData/Local}/Programs/Common/VST3"
-USER_VST3="${VST3_ROOT//\\//}"
-INSTALLED="$USER_VST3/$NAME.vst3/Contents/x86_64-win/$NAME.vst3"
 
-# Een net geschreven DLL van 18 MB kan Windows even vasthouden (indexering of
-# antivirus); dan faalt kopiëren met "Device or resource busy". Een paar keer
-# opnieuw proberen is genoeg - het is geen echte lock van de host.
+# One install location only: the shared VST3 folder every host scans.
+# Override with S2V_VST3_ROOT if your host looks elsewhere.
+VST3_ROOT="${S2V_VST3_ROOT:-${PROGRAMFILES:-C:/Program Files}/Common Files/VST3}"
+VST3_ROOT="${VST3_ROOT//\\//}"
+INSTALLED="$VST3_ROOT/$NAME.vst3/Contents/x86_64-win/$NAME.vst3"
+
+# A freshly written 18 MB DLL can be held by Windows for a moment (indexer or
+# antivirus), which makes copying fail with "Device or resource busy". Retrying
+# a few times is enough - it is not a lock held by the host.
 copy_retry() {
-    local src="$1" dst="$2" poging
-    for poging in 1 2 3 4 5; do
+    local src="$1" dst="$2" attempt
+    for attempt in 1 2 3 4 5; do
         if cp "$src" "$dst" 2>/dev/null; then
             return 0
         fi
-        echo "  kopiëren lukte niet (poging $poging), opnieuw over 2 s..."
+        echo "  copy failed (attempt $attempt), retrying in 2 s..."
         sleep 2
     done
-    cp "$src" "$dst"   # laatste poging: laat de fout zien als het echt niet gaat
+    cp "$src" "$dst"   # last attempt: show the real error if it still fails
 }
 
-# De binary binnen de bundel moet dezelfde naam hebben als de bundel zelf,
-# anders ziet Waveform hem niet als plugin. Eerst installeren: dat is het punt.
-mkdir -p "$(dirname "$INSTALLED")"
-rm -f "$INSTALLED"
-copy_retry "$DLL" "$INSTALLED"
+# Older builds installed per user; the plugin now lives in one place only.
+OLD="${LOCALAPPDATA:-$USERPROFILE/AppData/Local}/Programs/Common/VST3/$NAME.vst3"
+OLD="${OLD//\\//}"
+if [ -d "$OLD" ]; then
+    rm -rf "$OLD" && echo "removed old per-user copy: $OLD"
+fi
+rm -rf "dist"
 
-# Losse kopie om weg te geven. Lukt die niet (bestandslock op dist), dan is dat
-# geen reden om de installatie als mislukt te beschouwen.
-mkdir -p "dist/$NAME.vst3/Contents/x86_64-win"
-cp "$DLL" "dist/$NAME.vst3/Contents/x86_64-win/$NAME.vst3" 2>/dev/null \
-    || echo "  (dist niet bijgewerkt: bestand in gebruik)"
+# The binary inside the bundle must have the same name as the bundle itself,
+# otherwise hosts do not see the plugin.
+mkdir -p "$(dirname "$INSTALLED")" 2>/dev/null || true
+rm -f "$INSTALLED" 2>/dev/null || true
+if ! copy_retry "$DLL" "$INSTALLED"; then
+    echo
+    echo "Cannot write to $VST3_ROOT (needs administrator rights)."
+    echo "Run this once from an elevated shell, or give the folder write access:"
+    echo "  icacls \"${VST3_ROOT//\//\\}\" /grant \"${USERNAME}:(OI)(CI)M\""
+    exit 1
+fi
 
-echo "Klaar: $INSTALLED"
+echo "Done: $INSTALLED"
 
-# Draait Waveform nog, dan houdt die de oude module in het geheugen: een host
-# laadt een VST3 maar één keer per sessie. Sluit Waveform helemaal voor je test.
+# A running host keeps the old module in memory: a VST3 is loaded once per
+# session. Close Waveform completely before testing.
 if tasklist //FI "IMAGENAME eq Waveform.exe" 2>/dev/null | grep -qi "Waveform.exe"; then
-    echo "LET OP: Waveform draait nog. Sluit het volledig, anders blijft de oude versie actief."
+    echo "NOTE: Waveform is still running. Close it completely, otherwise the old version stays active."
 fi

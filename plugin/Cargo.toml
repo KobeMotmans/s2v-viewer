@@ -1,7 +1,11 @@
 [package]
 name = "s2v_viewer"
-version = "0.7.1"
+version = "0.9.0"
 edition = "2021"
+description = "MuseScore score as a continuous strip in your DAW, with plugin audio"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/KobeMotmans/s2v-viewer"
+authors = ["John Ruler"]
 
 [lib]
 crate-type = ["cdylib"]

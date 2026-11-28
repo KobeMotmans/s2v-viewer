@@ -1,0 +1,255 @@
+S2V Viewer - VST3 for Waveform
+==============================
+
+What it does
+------------
+An audio effect (2 in / 2 out, no MIDI) that passes the host audio through
+unchanged, shows the score belonging to the transport position in its window,
+and can play the missing parts itself.
+
+In the window:
+  - Scores              this plugin's list of scores. Every score keeps its own
+                        part selection and its own start point; click a row to
+                        switch. The number in front of the name is the value of
+                        the automation parameter "actieve score" (0 = first), so
+                        an automation lane on that parameter switches scores.
+                        Every score has its own folder
+                        %LOCALAPPDATA%\ScoreToVideo\s\<hash>\, so switching does
+                        not export again.
+  - start / here        if the score does not start at bar 1 of the timeline,
+                        put the playhead on the bar where it starts (e.g. bar
+                        60) and press "here": bar 1 of the score then lands on
+                        that bar line. The number can also be typed by hand (in
+                        seconds); "0" resets it to the timeline start.
+  - Pick score...       file dialog (.mscz/.mscx); the score is exported
+                        afterwards. The dialog runs on its own thread through
+                        GetOpenFileNameW (comdlg32), so without COM. Not for
+                        nothing: the COM dialog from rfd made Waveform crash
+                        with 0xC0000409 (fail-fast) as soon as it opened on the
+                        host's GUI thread. rfd was removed for that reason. The
+                        dialog starts in the folder of the last picked score.
+  - Export again        forces a new export, also when nothing changed
+  - Parts               per part two boxes:
+                             show  = in the score view
+                             sound = in the export and therefore in the MIDI
+                        Changing one shows "Not applied"; Apply exports again
+                        (takes a moment: MuseScore renders)
+  - Plugin audio        "Plugin audio" plays the MIDI of the export, with
+                        volume. Meant for parts the host does not have: mute
+                        those in the host and switch them on here.
+  - Window              freely resizable by dragging the bottom right corner
+                        (minimum 480 x 320).
+
+The cursor follows play, pause, seek and loop; when stopped it stays at the last
+position.
+
+Pages are stacked as one continuous strip. The empty page margins are cut away
+(8 mm around the systems), so a page turn does not leave a gap of tens of
+millimetres. Page 1 keeps its top, because the title sits there. The crop happens
+on the texture's UV coordinates; the PNGs therefore stay full pages.
+
+Exporting: no more Python
+-------------------------
+Everything the export does lives in the plugin itself, in Rust: unpacking and
+repacking the mscz, reading parts, building the working copy, measure positions
+and times, fixing MIDI channels, cleanup and writing the manifest. Only MuseScore
+is still started, to produce the notation image, mpos and MIDI - there is no
+alternative for that.
+
+That also means: no Python installation needed, and no separate script next to
+the plugin. The same code is in `s2v_export.exe`, so you can export without a
+host:
+
+    s2v_export "H:\...\score.mscz"
+    s2v_export score.mscz --hide 4,5 --mute 4 --out "D:\out"
+    s2v_export score.mscz --dpi 300
+
+Finding programs
+----------------
+At the bottom of the window are two rows, MuseScore and Soundfont. They show
+which program and soundfont are used (or a red "not found"), with three buttons:
+
+    Search      search the default folders and PATH again
+    Choose...   point at the file yourself; the choice is kept in ui.json
+    auto        clear your choice and search again
+
+  MuseScore     first a choice from the window, then %S2V_MUSESCORE% (forcing:
+                only that program is used), then MuseScore 4 and 3 in the usual
+                install folders (Program Files / LocalAppData / Programs), in
+                Apps / Downloads / Documents of the user (portable installs) and
+                on PATH. Only folders with "musescore" in the name are opened,
+                so the search stays fast.
+  Soundfont     first a choice from the window, then %S2V_SOUNDFONT%, then
+                soundfont.sf3 in the data folder, then the sf3/sf2 next to the
+                found MuseScore (sound\ or share\sound\), so a portable MuseScore
+                brings its own. Without a soundfont the score still displays, but
+                the plugin audio does not; the window and the log say so.
+
+Pointing at another soundfont re-renders the plugin audio immediately. A chosen
+MuseScore applies from the next export.
+
+MuseScore 3 and MuseScore 4
+---------------------------
+Both work, but the export handles them differently because the file formats
+differ.
+
+  MuseScore 3 file + MuseScore 3          works directly (preferred: no conversion)
+  MuseScore 4 file + MuseScore 4          works directly
+  MuseScore 3 file + only MuseScore 4     is converted to 4.x
+  MuseScore 4 file + only MuseScore 3     clear message: 3 cannot read 4
+
+A 3.x file prefers MuseScore 3, also when version 4 is installed next to it:
+nothing is converted and the layout stays as in your file. To render through
+version 4 anyway, choose MuseScore4.exe in the window (or set %S2V_MUSESCORE%).
+
+MuseScore 3 ignores <isStaffVisible>0 and <visible>0 in the <Staff> of a part
+(eleven variants tested: page count stayed 15). That is why the export takes a
+different route for version 3:
+
+  * hiding = the part leaves the working copy (<Part> plus its <Staff>) and the
+    remaining staves are renumbered from 1 (tested: parts 1, 4 and 5 hidden gives
+    5 pages). Without renumbering MuseScore 3 segfaults (0xC0000005) as soon as
+    the first part is gone; dropping the last part was fine. The MIDI comes from
+    the full score, so a hidden part can keep sounding.
+  * muting = the notes of that part are removed from the MIDI, like in 4;
+  * a 3.x file contains every part twice (10 <Part> blocks for 5 parts, without
+    an id); the duplicates are recognised by their staff numbers;
+  * such a file also contains the separate parts as extra <Score> blocks at the
+    end. Those are left out of the working copy: a <Staff> that accidentally
+    disappeared from them as well made MuseScore 3 crash (0xC0000005, access
+    violation).
+
+The export picks the engine itself (export.rs, pick_engine). The message names the
+file, the format and the MuseScore that was found, so you never have to guess at
+a "code 1".
+
+Remembered per project and track
+--------------------------------
+Score and part switches live in the plugin state of the host, not in a shared
+file. Two tracks with a different score each therefore remember their own, as
+long as the host saves the plugin state (Waveform does that when you save the
+project). Without a saved project state the plugin falls back to the last used
+score from ui.json.
+
+Log file
+--------
+    %LOCALAPPDATA%\ScoreToVideo\log.txt        (rotates at 512 kB to log.1.txt)
+
+Every export writes what it does there: which score, which parts, which
+MuseScore, every command with its exit code and duration, the last lines of
+stderr on failure, and the outcome. On failure there is one line
+"EXPORT FAILED: ..." with the message you see in the window.
+
+MuseScore sometimes returns exit code 1 while the file is there. That is not an
+error: the export continues when the output exists and writes "NOTE ..." to the
+log. Only when the output is missing does the export stop with a message.
+
+Data
+----
+    %LOCALAPPDATA%\ScoreToVideo\s\<hash>\viewer.json   per score: pages, bar boxes, times, parts
+    %LOCALAPPDATA%\ScoreToVideo\s\<hash>\page-N.png     the pages of that score
+    %LOCALAPPDATA%\ScoreToVideo\s\<hash>\score.mid      MIDI of the working copy
+    %LOCALAPPDATA%\ScoreToVideo\viewer.json             an export from before (one score); stays valid
+    %LOCALAPPDATA%\ScoreToVideo\ui.json                 scores, part selection, start points, volume, chosen MuseScore and soundfont
+    %LOCALAPPDATA%\ScoreToVideo\log.txt                 what the export did
+
+The folder name <hash> is a short hash of the score path: always the same folder
+for the same file. An export from before the multi-score version still sits in
+the data folder itself; as long as the score in that manifest is the same it
+keeps being used there and nothing is rendered again.
+
+The plugin reloads viewer.json as soon as the file is newer. The export writes
+viewer.json.tmp first and then moves it into place, so the plugin never reads
+half a file.
+
+Cleanup
+-------
+The export works in its own folder in %TEMP% (s2v_view_...) and always cleans it
+up, also when it stops with an error. If a crash leaves a folder behind, the next
+export removes it when it is older than a day - only folders with that own name,
+never anything else. Pages of a previous, larger score are removed on every
+export, as is score.mid when the MIDI was not made.
+
+Fast again
+----------
+"Apply" and "Pick score" do nothing when the score, the part selection and the
+file date are exactly the same as in the previous export: the existing output
+stays and "Already up to date" appears. "Export again" forces a new render.
+
+Part ids are per score
+----------------------
+When you switch song, the ids of the previous parts no longer belong to the new
+score. Such ids are ignored (with a line in the log) instead of letting the
+export fail, and they are cleaned out of ui.json as soon as the new viewer.json
+is loaded.
+
+How the plugin audio works
+--------------------------
+Two things the export fixes in the MIDI before the plugin renders it:
+
+  1. Every channel with notes gets its own channel number. MuseScore sometimes
+     puts two parts on the same channel: in the test score the recorder wrote its
+     program change (74, recorder) on channel 1, just like the lead guitar (30,
+     distortion guitar). In a format-1 MIDI the last change wins, which made the
+     guitar sound like a recorder. The extra sound variants MuseScore sends per
+     instrument (harmonics, mute, jazz, ...) are dropped in the process.
+  2. Parts with "sound off" leave the MIDI. MuseScore includes a silent part
+     anyway. The meta events (tempo, time signature) stay.
+
+The plugin renders the MIDI once, offline, to mono samples with the SF3 soundfont
+(rustysynth-ext, sf3 feature) and while playing only reads the sample at the
+transport position. That makes it sample-exact, also after seek and loop, and
+costs almost nothing on the audio thread. Downside: rendering takes a moment and
+uses memory (48 kHz mono, ~0.2 MB per second).
+
+The volume of that audio
+------------------------
+The synth scales its output by a fixed factor 0.5 and MuseScore exports quiet: a
+measured export came out at -10.7 dBFS peak and -29.9 dBFS RMS, which is why even
+volume 1.5 sounded quiet. The plugin therefore normalises the rendered audio on
+its peak to -1 dBFS (at most 8x louder, so silence or noise is not blown up). The
+slider stays 0 to 1.5 and works on top of that: 1.0 is the normalised level, 1.5
+is +3.5 dB. Above 0.8 a soft limiter bends the peak towards 1.0, so a high volume
+does not clip hard. The status line shows the applied gain, for example
+"Audio ready (245 s, +9.7 dB)".
+
+Building and installing
+-----------------------
+    ./plugin/build.sh
+
+That builds the plugin and `s2v_export.exe`, and installs the bundle in the
+shared VST3 folder:
+    C:\Program Files\Common Files\VST3\S2V Viewer.vst3
+(Needs administrator rights. build.sh prints the icacls command if the folder is
+not writable, and removes the per-user copy older builds made in
+%LOCALAPPDATA%\Programs\Common\VST3.)
+
+The binary in Contents/x86_64-win must have the same name as the bundle,
+otherwise Waveform does not scan it. Waveform scans at startup.
+
+To publish a build without a local toolchain: push a tag like v0.9.0 and the
+GitHub Actions workflow builds the bundle, packs the zip and attaches it to the
+release.
+
+Limits
+------
+- Inside a bar the cursor moves evenly across the bar width; MuseScore provides a
+  start time per bar, not note positions.
+- The view shows the page image as MuseScore rendered it.
+- Part "sound" off also means off in the MIDI; visual and audible are two
+  separate switches, but both work through the same export.
+- Setting tempo/time signature from the plugin could come later through
+  parameters.
+- Coordinates are rounded to 0.001 mm; a value exactly on the rounding edge can
+  differ by 1 micron from the old Python output.
+
+Toolchain (one-off, no admin needed)
+------------------------------------
+Rust is installed as x86_64-pc-windows-gnu. That one cannot make import libraries
+without dlltool, and dlltool needs an assembler:
+
+  * C:\s2vbin\dlltool.exe + as.exe + DLLs  (dlltool from rustup, as from MSYS2)
+  * C:\msys64                              (portable MSYS2, binutils only)
+
+build.sh puts C:\s2vbin in front of PATH. The MSVC toolchain needs none of this,
+which is why the GitHub Actions build uses it.

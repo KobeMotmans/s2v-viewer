@@ -1,8 +1,8 @@
-//! Exporteert een MuseScore-score naar viewer.json + pagina-PNG's (+ MIDI).
+//! Exports a MuseScore score to viewer.json + page PNGs (+ MIDI).
 //!
-//! De plugin heeft geen Python nodig: alleen MuseScore wordt nog gestart om
-//! notenbeeld, mpos en MIDI te maken. Al het andere (mscz uitpakken en inpakken,
-//! partijen, tijden, MIDI-kanalen, opruimen) gebeurt hier in Rust.
+//! The plugin needs no Python: only MuseScore is still started, to produce
+//! the notation image, mpos and MIDI. Everything else (unpacking and packing
+//! the mscz, parts, times, MIDI channels, cleanup) happens here in Rust.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -10,9 +10,10 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// mpos-eenheden per mm (12 * 1000 dpi / 25.4).
+/// mpos units per mm (12 * 1000 dpi / 25.4).
 pub const UNITS_PER_MM: f64 = 12.0 * 1000.0 / 25.4;
 pub const DEFAULT_DPI: u32 = 200;
 
@@ -20,11 +21,11 @@ const TEMP_PREFIXES: [&str; 2] = ["s2v_view_", "s2v_parts_"];
 const MAX_STDERR: usize = 4000;
 
 // ---------------------------------------------------------------------------
-// Logboek
+// Log
 // ---------------------------------------------------------------------------
 
-/// Eén regel per gebeurtenis, in %LOCALAPPDATA%\ScoreToVideo\log.txt.
-/// Draait om bij 512 kB naar log.1.txt, zodat hij niet eindeloos groeit.
+/// One line per event, in %LOCALAPPDATA%\ScoreToVideo\log.txt.
+/// Rotates at 512 kB to log.1.txt, so it does not grow forever.
 pub struct Log {
     path: PathBuf,
 }
@@ -53,7 +54,7 @@ impl Log {
         }
     }
 
-    #[allow(dead_code)] // de losse tool gebruikt dit, de plugin niet
+    #[allow(dead_code)] // the command-line tool uses this, the plugin does not
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -92,10 +93,10 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 // ---------------------------------------------------------------------------
-// MuseScore vinden
+// Finding MuseScore
 // ---------------------------------------------------------------------------
 
-/// Een gevonden MuseScore: waar hij staat en welke hoofdversie het is.
+/// A found MuseScore: where it sits and which major version it is.
 #[derive(Clone, Debug)]
 pub struct Engine {
     pub exe: PathBuf,
@@ -113,10 +114,60 @@ fn major_of(path: &Path) -> u32 {
     0
 }
 
-/// Alle MuseScore-programma's die we kunnen vinden, 4 vooraan.
-/// S2V_MUSESCORE doet mee als dwingende keuze: staat die gezet, dan gebruiken we
-/// alleen dat programma (handig als er twee versies naast elkaar staan).
+/// What the user chose in the window. Wins over the automatic search.
+static FORCED_EXE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Set (or clear) the program the plugin should use. A path that does not
+/// exist is ignored, so a moved installation does not block everything:
+/// the plugin simply searches again.
+#[allow(dead_code)] // the command-line tool always picks by itself
+pub fn set_forced_exe(path: Option<PathBuf>) {
+    if let Ok(mut g) = FORCED_EXE.lock() {
+        *g = path;
+    }
+}
+
+pub fn forced_exe() -> Option<PathBuf> {
+    FORCED_EXE
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .filter(|p| p.is_file())
+}
+
+/// Look for a MuseScore program under `dir`. Only folders with
+/// "musescore" in the name are opened further, so the disk is not
+/// dug through; `depth` limits how deep that goes.
+fn scan_exe_dir(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if path.is_dir() {
+            // In a program folder we go deeper, and into its bin folder (that is
+            // where the exe sits); other folders are skipped.
+            if depth > 0 && (name.contains("musescore") || name == "bin") {
+                scan_exe_dir(&path, depth - 1, out);
+            }
+        } else if name.starts_with("musescore") && name.ends_with(".exe") {
+            out.push(path);
+        }
+    }
+}
+
+/// All MuseScore programs we can find, version 4 first.
+/// A choice from the window or S2V_MUSESCORE forces: when set, only that
+/// program is used (handy when two versions sit next to each other
+/// on the same machine).
 pub fn engines() -> Vec<Engine> {
+    if let Some(exe) = forced_exe() {
+        return vec![Engine {
+            major: major_of(&exe),
+            exe,
+        }];
+    }
     let mut candidates: Vec<PathBuf> = Vec::new();
     let mut forced: Option<PathBuf> = None;
     if let Ok(p) = std::env::var("S2V_MUSESCORE") {
@@ -134,6 +185,8 @@ pub fn engines() -> Vec<Engine> {
                 ("MuseScore 3", "MuseScore3.exe"),
                 ("MuseScore4", "MuseScore4.exe"),
                 ("MuseScore3", "MuseScore3.exe"),
+                ("MuseScore 4 Evolution", "MuseScore4Evo.exe"),
+                ("MuseScore 3 Evolution", "MuseScore3Evo.exe"),
             ] {
                 candidates.push(v.join(dir).join("bin").join(exe));
                 candidates.push(v.join("Programs").join(dir).join("bin").join(exe));
@@ -141,13 +194,23 @@ pub fn engines() -> Vec<Engine> {
             candidates.push(v.join("MuseScore").join("bin").join("MuseScore4.exe"));
         }
     }
-    // Draagbare installaties (zoals op deze pc), als laatste redmiddel.
-    candidates.push(PathBuf::from(
-        r"C:\Users\kobem\Apps\MuseScore-4.7-Render\MuseScore 4\bin\MuseScore4.exe",
-    ));
-    candidates.push(PathBuf::from(
-        r"C:\Users\kobem\Apps\MuseScore-3.7-Evolution\bin\MuseScore3Evo.exe",
-    ));
+    // Portable installs: they sometimes sit deep inside a folder with its own
+    // name (MuseScore-4.7, MuseScore 3 Evolution, ...). Only folders with
+    // "musescore" in the name are looked at, so this costs almost nothing.
+    for base in [
+        "PROGRAMFILES",
+        "PROGRAMFILES(X86)",
+        "LOCALAPPDATA",
+        "USERPROFILE",
+    ] {
+        if let Ok(v) = std::env::var(base) {
+            let v = PathBuf::from(v);
+            scan_exe_dir(&v, 3, &mut candidates);
+            for sub in ["Programs", "Apps", "Downloads", "Documents"] {
+                scan_exe_dir(&v.join(sub), 3, &mut candidates);
+            }
+        }
+    }
     if let Ok(path) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path) {
             for exe in ["MuseScore4.exe", "MuseScore3.exe", "MuseScore3Evo.exe"] {
@@ -184,12 +247,12 @@ pub fn musescore() -> Option<PathBuf> {
     engines().into_iter().next().map(|e| e.exe)
 }
 
-/// Kies de MuseScore waarmee geëxporteerd wordt, of leg uit waarom het niet kan.
+/// Pick the MuseScore to export with, or explain why it cannot be done.
 ///
-/// Een 3.x-bestand gaat bij voorkeur naar MuseScore 3: dat leest het zelf, dus
-/// geen omzetting, en verbergen werkt daar door de partij uit de werkversie te
-/// halen. Alleen als versie 3 ontbreekt, zet MuseScore 4 het bestand om. Een
-/// 4.x-bestand kan alleen MuseScore 4 aan.
+/// A 3.x file preferably goes to MuseScore 3: it reads the file itself, so
+/// nothing is converted, and hiding works there by removing the part from the
+/// working copy. Only when version 3 is missing does MuseScore 4 convert it. A
+/// 4.x file can only be handled by MuseScore 4.
 pub fn pick_engine(file_version: f64) -> Result<Engine, String> {
     let all = engines();
     let ms4 = all.iter().find(|e| e.major == 4).cloned();
@@ -203,28 +266,29 @@ pub fn pick_engine(file_version: f64) -> Result<Engine, String> {
     if let Some(e) = ms4 {
         return Ok(e);
     }
-    let formaat = format!("Het bestand is een MuseScore {file_version:.2}-bestand.");
+    let format_text = format!("The file is a MuseScore {file_version:.2} file.");
     match ms3 {
         Some(e) => Err(format!(
-            "MuseScore 4 nodig, maar er is alleen MuseScore 3 gevonden:\n  {}\n\n{formaat}\n\n\
-             MuseScore 3 kan geen MuseScore 4-bestanden openen.\n\n\
-             Installeer MuseScore 4 (mag naast versie 3 staan), of sla het bestand in \
-             MuseScore op als MuseScore 3-bestand.",
+            "MuseScore 4 needed, but only MuseScore 3 was found:\n  {}\n\n{format_text}\n\n\
+             MuseScore 3 cannot open MuseScore 4 files.\n\n\
+             Install MuseScore 4 (it can sit next to version 3), or save the file in \
+             MuseScore as a MuseScore 3 file.",
             e.exe.display()
         )),
         None => Err(format!(
-            "Er is geen MuseScore gevonden; die is nodig om de partituur te renderen.\n\n\
-             {formaat}\n\nInstalleer MuseScore 3 of 4, of zet S2V_MUSESCORE op het volledige \
-             pad van MuseScore3.exe of MuseScore4.exe."
+            "No MuseScore found; it is needed to render the score.\n\n\
+             {format_text}\n\nInstall MuseScore 3 or 4, pick the program in the window \
+             (MuseScore: Choose...), or set S2V_MUSESCORE to the full path of \
+             MuseScore3.exe or MuseScore4.exe."
         )),
     }
 }
 
 // ---------------------------------------------------------------------------
-// Externe processen
+// External processes
 // ---------------------------------------------------------------------------
 
-#[allow(dead_code)] // ms staat alleen in het log
+#[allow(dead_code)] // ms only appears in the log
 pub struct CmdResult {
     pub code: i32,
     pub stderr: String,
@@ -234,8 +298,8 @@ pub struct CmdResult {
 
 static CMD_NR: AtomicU32 = AtomicU32::new(0);
 
-/// Start een proces zonder consolevenster, met uitvoer naar bestanden in de
-/// werkmap (zo kan een volle pijp het proces nooit laten hangen).
+/// Start a process without a console window, with output to files in the
+/// work folder (so a full pipe can never hang the process).
 fn run(
     log: &Log,
     exe: &Path,
@@ -264,8 +328,8 @@ fn run(
     log.line(&format!("CMD  {show}"));
     let start = Instant::now();
     let mut child: Child = cmd.spawn().map_err(|e| {
-        log.line(&format!("FOUT kan {show} niet starten: {e}"));
-        format!("Kan MuseScore niet starten:\n  {}\n{e}", exe.display())
+        log.line(&format!("ERROR cannot start {show}: {e}"));
+        format!("Cannot start MuseScore:\n  {}\n{e}", exe.display())
     })?;
 
     let mut killed = false;
@@ -281,7 +345,7 @@ fn run(
                 }
                 std::thread::sleep(Duration::from_millis(40));
             }
-            Err(e) => return Err(format!("Wachten op MuseScore mislukt: {e}")),
+            Err(e) => return Err(format!("Waiting for MuseScore failed: {e}")),
         }
     }
     let code = child
@@ -310,9 +374,9 @@ fn run(
     let _ = fs::remove_file(&err_path);
 
     if killed {
-        log.line(&format!("FOUT time-out na {ms} ms: {show}"));
+        log.line(&format!("ERROR timeout after {ms} ms: {show}"));
         return Err(format!(
-            "MuseScore deed er te lang over (meer dan {} s).\n{show}",
+            "MuseScore took too long (more than {} s).\n{show}",
             timeout.as_secs()
         ));
     }
@@ -331,8 +395,8 @@ fn run(
     })
 }
 
-/// Melding van MuseScore: stderr, anders stdout. MuseScore 3 meldt een
-/// onleesbaar bestand namelijk op stdout, waardoor je anders een lege melding zag.
+/// MuseScore's message: stderr, otherwise stdout. MuseScore 3 reports an
+/// unreadable file on stdout, which otherwise left you with an empty message.
 fn first_text(res: &CmdResult) -> String {
     let text = if !res.stderr.trim().is_empty() {
         &res.stderr
@@ -341,7 +405,7 @@ fn first_text(res: &CmdResult) -> String {
     };
     let text = one_line(text);
     if text.is_empty() {
-        "(MuseScore gaf geen melding)".to_string()
+        "(MuseScore gave no message)".to_string()
     } else {
         text
     }
@@ -356,7 +420,7 @@ fn one_line(s: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// ZIP (mscz) lezen en schrijven
+// Reading and writing the ZIP (mscz)
 // ---------------------------------------------------------------------------
 
 fn rd_u16(b: &[u8], at: usize) -> Option<u16> {
@@ -369,7 +433,7 @@ fn rd_u32(b: &[u8], at: usize) -> Option<u32> {
         .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-// MIDI is big-endian (anders dan de zip-headers hierboven).
+// MIDI is big-endian (unlike the zip headers above).
 fn be_u16(b: &[u8], at: usize) -> Option<u16> {
     b.get(at..at + 2)
         .map(|s| u16::from_be_bytes([s[0], s[1]]))
@@ -401,7 +465,7 @@ fn inflate(data: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut d = flate2::read::DeflateDecoder::new(data);
     d.read_to_end(&mut out)
-        .map_err(|e| format!("uitpakken mislukt: {e}"))?;
+        .map_err(|e| format!("unpacking failed: {e}"))?;
     Ok(out)
 }
 
@@ -411,14 +475,14 @@ fn deflate(data: &[u8]) -> Result<Vec<u8>, String> {
         flate2::Compression::new(6),
     );
     enc.write_all(data)
-        .map_err(|e| format!("inpakken mislukt: {e}"))?;
-    enc.finish().map_err(|e| format!("inpakken mislukt: {e}"))
+        .map_err(|e| format!("packing failed: {e}"))?;
+    enc.finish().map_err(|e| format!("packing failed: {e}"))
 }
 
-/// Alle bestanden uit een zip, in de volgorde van de centrale map.
+/// All files in a zip, in the order of the central directory.
 fn zip_read(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let eocd = find_eocd(&bytes).ok_or("geen zip-einde gevonden (is dit een .mscz?)")?;
+    let eocd = find_eocd(&bytes).ok_or("no zip end found (is this an .mscz?)")?;
     let count = rd_u16(&bytes, eocd + 10).unwrap_or(0) as usize;
     let cd_off = rd_u32(&bytes, eocd + 16).unwrap_or(0) as usize;
 
@@ -426,7 +490,7 @@ fn zip_read(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         if rd_u32(&bytes, pos) != Some(0x0201_4b50) {
-            return Err("zip-map is beschadigd".into());
+            return Err("zip directory is damaged".into());
         }
         let method = rd_u16(&bytes, pos + 10).unwrap_or(0);
         let csize = rd_u32(&bytes, pos + 20).unwrap_or(0) as usize;
@@ -438,25 +502,25 @@ fn zip_read(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
         pos += 46 + name_len + extra_len + comment_len;
 
         if rd_u32(&bytes, local) != Some(0x0403_4b50) {
-            return Err(format!("kop van {name} is beschadigd"));
+            return Err(format!("header of {name} is damaged"));
         }
         let l_name = rd_u16(&bytes, local + 26).unwrap_or(0) as usize;
         let l_extra = rd_u16(&bytes, local + 28).unwrap_or(0) as usize;
         let start = local + 30 + l_name + l_extra;
         let raw = bytes
             .get(start..start + csize)
-            .ok_or_else(|| format!("{name} valt buiten het bestand"))?;
+            .ok_or_else(|| format!("{name} falls outside the file"))?;
         let data = match method {
             0 => raw.to_vec(),
             8 => inflate(raw)?,
-            m => return Err(format!("{name}: compressiemethode {m} wordt niet ondersteund")),
+            m => return Err(format!("{name}: compression method {m} is not supported")),
         };
         out.push((name, data));
     }
     Ok(out)
 }
 
-/// Zip schrijven met deflate; genoeg voor MuseScore.
+/// Write a zip with deflate; enough for MuseScore.
 fn zip_write(path: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
     let mut body: Vec<u8> = Vec::new();
     let mut central: Vec<u8> = Vec::new();
@@ -468,7 +532,7 @@ fn zip_write(path: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
         let name_bytes = name.as_bytes();
 
         body.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        body.extend_from_slice(&20u16.to_le_bytes()); // versie nodig
+        body.extend_from_slice(&20u16.to_le_bytes()); // version needed
         body.extend_from_slice(&0u16.to_le_bytes()); // flags
         body.extend_from_slice(&8u16.to_le_bytes()); // deflate
         body.extend_from_slice(&0u16.to_le_bytes()); // tijd
@@ -483,7 +547,7 @@ fn zip_write(path: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
 
         central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes()); // versie gemaakt
-        central.extend_from_slice(&20u16.to_le_bytes()); // versie nodig
+        central.extend_from_slice(&20u16.to_le_bytes()); // version needed
         central.extend_from_slice(&0u16.to_le_bytes()); // flags
         central.extend_from_slice(&8u16.to_le_bytes()); // deflate
         central.extend_from_slice(&0u16.to_le_bytes());
@@ -505,7 +569,7 @@ fn zip_write(path: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
     let n = files.len() as u16;
     body.extend_from_slice(&central);
     body.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-    body.extend_from_slice(&0u16.to_le_bytes()); // deze schijf
+    body.extend_from_slice(&0u16.to_le_bytes()); // this disk
     body.extend_from_slice(&0u16.to_le_bytes()); // schijf met cd
     body.extend_from_slice(&n.to_le_bytes());
     body.extend_from_slice(&n.to_le_bytes());
@@ -516,7 +580,7 @@ fn zip_write(path: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
     fs::write(path, body).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// (bestanden, naam van de hoofdpartituur)
+/// (files, name of the main score)
 fn read_score(path: &Path) -> Result<(Vec<(String, Vec<u8>)>, String), String> {
     let is_mscx = path
         .extension()
@@ -537,7 +601,7 @@ fn read_score(path: &Path) -> Result<(Vec<(String, Vec<u8>)>, String), String> {
             n.to_ascii_lowercase().ends_with(".mscx") && !n.replace('\\', "/").contains('/')
         })
         .map(|(n, _)| n.clone())
-        .ok_or("Geen .mscx in het bestand gevonden.")?;
+        .ok_or("No .mscx found in the file.")?;
     Ok((files, main))
 }
 
@@ -549,7 +613,7 @@ fn get(files: &[(String, Vec<u8>)], name: &str) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Partituur uitlezen
+// Reading the score
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
@@ -557,7 +621,7 @@ pub struct Part {
     pub id: String,
     pub name: String,
     pub instruments: Vec<String>,
-    /// De <Staff id="n">-nummers van deze partij (tabulatuur geeft er soms twee).
+    /// The <Staff id="n"> numbers of this part (tablature sometimes gives two).
     pub staves: Vec<String>,
 }
 
@@ -600,11 +664,11 @@ fn get_parts(mscx: &str) -> Vec<Part> {
     let mut out: Vec<Part> = Vec::new();
     for (seq, (pid, block)) in part_blocks(mscx).into_iter().enumerate() {
         let id = pid.unwrap_or_else(|| (seq + 1).to_string());
-        // Een 3.x-bestand bevat elke partij twee keer (partituur en uittreksel):
-        // 10 <Part>-blokken voor 5 partijen, zonder id-attribuut. Herkennen aan de
-        // stafnummers, want twee gitaren hebben dezelfde naam en hetzelfde
-        // instrument. Zonder deze stap staan partijen dubbel in het venster en
-        // klopt de koppeling met de MIDI niet.
+        // A 3.x file contains every part twice (score and excerpt):
+        // 10 <Part> blocks for 5 parts, without an id attribute. Recognised by the
+        // staff numbers, because two guitars share the same name and the same
+        // instrument. Without this step parts appear twice in the window and
+        // the link with the MIDI is wrong.
         let staves = staff_ids(&block);
         if out
             .iter()
@@ -612,7 +676,7 @@ fn get_parts(mscx: &str) -> Vec<Part> {
         {
             continue;
         }
-        let name = inner(&block, "trackName").unwrap_or_else(|| format!("Partij {id}"));
+        let name = inner(&block, "trackName").unwrap_or_else(|| format!("Part {id}"));
         let mut instruments: Vec<String> = instr_re
             .captures_iter(&block)
             .map(|c| c.get(1).unwrap().as_str().to_string())
@@ -637,12 +701,12 @@ fn style_val(style: &str, key: &str, default: f64) -> f64 {
         .unwrap_or(default)
 }
 
-/// Een MuseScore-bestand bevat naast de hoofdscoя ook de losse partijen
-/// ("Parts" in MuseScore): dat zijn extra `<Score>`-blokken achteraan, elk met
-/// hun eigen `<Part>` en `<Staff id="1">`. Die horen niet in de werkversie - we
-/// renderen de volledige partituur - maar ze mogen ook niet half blijven staan:
-/// een `<Staff>` die uit zo'n partituur verdween liet MuseScore 3 segfaulten
-/// (0xC0000005). Daarom blijft alleen het eerste `<Score>` over.
+/// A MuseScore file contains the separate parts next to the main score
+/// ("Parts" in MuseScore): extra `<Score>` blocks at the end, each with
+/// its own `<Part>` and `<Staff id="1">`. Those do not belong in the working
+/// copy - we render the full score - but they must not stay half there:
+/// a `<Staff>` that disappeared from such a score made MuseScore 3 segfault
+/// (0xC0000005). So only the first `<Score>` is kept.
 fn strip_part_scores(txt: &str) -> String {
     let Some(first) = txt.find("<Score>") else {
         return txt.to_string();
@@ -665,7 +729,7 @@ fn strip_part_scores(txt: &str) -> String {
 
 fn read_info(base: &Path) -> Result<Info, String> {
     let (files, name) = read_score(base)?;
-    let mscx = strip_part_scores(&get(&files, &name).ok_or("hoofdpartituur niet leesbaar")?);
+    let mscx = strip_part_scores(&get(&files, &name).ok_or("main score not readable")?);
     let parts = get_parts(&mscx);
     let style = files
         .iter()
@@ -690,7 +754,7 @@ fn score_version(mscx: &str) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// Werkversie: staves verbergen, partijen stil zetten
+// Working copy: hide staves, silence parts
 // ---------------------------------------------------------------------------
 
 fn build_work(
@@ -703,31 +767,31 @@ fn build_work(
     log: &Log,
 ) -> Result<(), String> {
     let (mut files, name) = read_score(base)?;
-    let ruw = get(&files, &name).ok_or("hoofdpartituur niet leesbaar")?;
-    let mut txt = strip_part_scores(&ruw);
-    if txt.len() != ruw.len() {
+    let raw = get(&files, &name).ok_or("main score not readable")?;
+    let mut txt = strip_part_scores(&raw);
+    if txt.len() != raw.len() {
         log.line(&format!(
-            "     {} tekens aan losse partijen (extra <Score>) weggelaten",
-            ruw.len() - txt.len()
+            "     {} characters of separate parts (extra <Score>) left out",
+            raw.len() - txt.len()
         ));
     }
     let hide_set: BTreeSet<&str> = hide.iter().map(|s| s.as_str()).collect();
     let mute_set: BTreeSet<&str> = mute.iter().map(|s| s.as_str()).collect();
 
     if !hide_set.is_empty() && remove_hidden {
-        // MuseScore 3 negeert <isStaffVisible>0, dus de partij moet echt uit de
-        // werkversie. Een <Part> zonder zijn <Staff> laat MuseScore 3 echter
-        // segfaulten (0xC0000005), en dat gebeurt ook zodra de stafnummers niet
-        // meer aansluitend zijn: de laatste partij weglaten gaat goed, de eerste
-        // niet. Daarom: blokken weghalen en de overgebleven staven opnieuw
-        // nummeren vanaf 1.
+        // MuseScore 3 ignores <isStaffVisible>0, so the part really has to leave the
+        // working copy. But a <Part> without its <Staff> makes MuseScore 3
+        // segfault (0xC0000005), and that also happens as soon as the staff numbers
+        // are no longer consecutive: dropping the last part is fine, the first
+        // is not. So: remove the blocks and renumber the remaining staves
+        // from 1.
         let mut weg_staffs: BTreeSet<String> = BTreeSet::new();
         for p in &info.parts {
             if hide_set.contains(p.id.as_str()) {
                 weg_staffs.extend(p.staves.iter().cloned());
             }
         }
-        // 1. De <Part>-blokken weg (3.x heeft geen id; daar telt de volgorde).
+        // 1. Remove the <Part> blocks (3.x has no id; there the order counts).
         let re = regex::Regex::new(r#"(?s)<Part(?:\s+id="(\d+)")?>(.*?)</Part>"#).unwrap();
         let mut result = String::with_capacity(txt.len());
         let mut last = 0usize;
@@ -745,13 +809,13 @@ fn build_work(
         }
         result.push_str(&txt[last..]);
         txt = result;
-        // 2. De bijbehorende <Staff>-blokken weg.
+        // 2. Remove the matching <Staff> blocks.
         for sid in &weg_staffs {
             let re_staff =
                 regex::Regex::new(&format!("(?s)<Staff id=\"{sid}\">.*?</Staff>")).unwrap();
             txt = re_staff.replace_all(&txt, "").to_string();
         }
-        // 3. Wat overblijft aansluitend nummeren: 1, 2, 3, ...
+        // 3. Renumber what is left consecutively: 1, 2, 3, ...
         let re_ids = regex::Regex::new(r#"<Staff id="(\d+)">"#).unwrap();
         let mut map: BTreeMap<u32, u32> = BTreeMap::new();
         let mut next = 1u32;
@@ -785,7 +849,7 @@ fn build_work(
                 .to_string();
         }
         log.line(&format!(
-            "     {} partij(en) uit de werkversie verwijderd, staven hernummerd (MuseScore 3)",
+            "     {} part(s) removed from the working copy, staves renumbered (MuseScore 3)",
             hide_set.len()
         ));
     } else if !hide_set.is_empty() {
@@ -810,7 +874,7 @@ fn build_work(
                 .to_string();
             if new_block != block {
                 result.push_str(&txt[last..whole.start()]);
-                // het hele blok opnieuw, met de staff-tag aangepast
+                // the whole block again, with the staff tag adjusted
                 let head = &txt[whole.start()..c.get(2).unwrap().start()];
                 result.push_str(head);
                 result.push_str(&new_block);
@@ -826,7 +890,7 @@ fn build_work(
         files[pos].1 = txt.clone().into_bytes();
     }
 
-    // Mute gaat via audiosettings.json; MuseScore 4 negeert <mute> in de XML.
+    // Mute goes through audiosettings.json; MuseScore 4 ignores <mute> in the XML.
     let mut audio: serde_json::Value = files
         .iter()
         .find(|(n, _)| n == "audiosettings.json")
@@ -866,7 +930,7 @@ fn build_work(
 
     zip_write(out, &files)?;
     log.line(&format!(
-        "     werkversie: {} verborgen, {} stil",
+        "     working copy: {} hidden, {} silent",
         hide.len(),
         mute.len()
     ));
@@ -874,7 +938,7 @@ fn build_work(
 }
 
 // ---------------------------------------------------------------------------
-// Pagina's en maatposities
+// Pages and bar positions
 // ---------------------------------------------------------------------------
 
 fn png_key(p: &Path) -> i64 {
@@ -929,14 +993,14 @@ fn render_pages(ms: &Path, score: &Path, dir: &Path, dpi: u32, log: &Log, work: 
     pages.sort_by_key(|p| (png_key(p), p.file_name().map(|n| n.to_owned())));
     if pages.is_empty() {
         return Err(format!(
-            "MuseScore heeft geen pagina's gerenderd (code {}).\n{}",
+            "MuseScore rendered no pages (code {}).\n{}",
             res.code,
             first_text(&res)
         ));
     }
     if res.code != 0 {
         log.line(&format!(
-            "LET OP MuseScore gaf code {} bij het renderen, maar er zijn {} pagina's - doorgegaan",
+            "NOTE MuseScore returned code {} while rendering, but there are {} pages - continued",
             res.code,
             pages.len()
         ));
@@ -984,14 +1048,14 @@ fn export_mpos(
     let res = run(log, ms, &args, work, Duration::from_secs(1800))?;
     if !path.exists() {
         return Err(format!(
-            "mpos-export mislukt (code {}).\n{}",
+            "mpos export failed (code {}).\n{}",
             res.code,
             first_text(&res)
         ));
     }
     if res.code != 0 {
         log.line(&format!(
-            "LET OP MuseScore gaf code {} bij de mpos-export, maar het bestand bestaat - doorgegaan",
+            "NOTE MuseScore returned code {} for the mpos export, but the file exists - continued",
             res.code
         ));
     }
@@ -1042,7 +1106,7 @@ fn export_mpos(
 }
 
 // ---------------------------------------------------------------------------
-// Timing uit de mscx (terugval als mpos geen tijden heeft)
+// Timing from the mscx (fallback when mpos has no times)
 // ---------------------------------------------------------------------------
 
 fn dur_base(kind: &str) -> Option<f64> {
@@ -1107,13 +1171,13 @@ fn fraction(s: &str) -> Option<f64> {
     }
 }
 
-/// Starttijd per maat en totale duur, lineair gerekend (geen repeats/volta's).
+/// Start time per bar and total duration, counted linearly (no repeats/voltas).
 fn score_timing(mscx: &str) -> Result<(Vec<f64>, f64), String> {
     let staff_re = regex::Regex::new(r#"(?s)<Staff id="1">(.*?)</Staff>"#).unwrap();
     let staff = staff_re
         .captures(mscx)
         .map(|c| c.get(1).unwrap().as_str().to_string())
-        .ok_or("Staf 1 niet gevonden.")?;
+        .ok_or("Staff 1 not found.")?;
 
     let measure_re = regex::Regex::new(r"(?s)<Measure\b([^>]*)>(.*?)</Measure>").unwrap();
     let ts_re = regex::Regex::new(r"(?s)<TimeSig>(.*?)</TimeSig>").unwrap();
@@ -1153,7 +1217,7 @@ fn score_timing(mscx: &str) -> Result<(Vec<f64>, f64), String> {
         let mut events: Vec<(f64, f64)> = Vec::new();
         for v in voice_re.captures_iter(body) {
             let voice = v.get(1).unwrap().as_str();
-            // Tempo's en noten/rusten op positie in de stem, in volgorde.
+            // Tempos and notes/rests at a position in the voice, in order.
             enum Item<'a> {
                 Tempo(&'a str),
                 Note(&'a str),
@@ -1202,7 +1266,7 @@ fn score_timing(mscx: &str) -> Result<(Vec<f64>, f64), String> {
 }
 
 // ---------------------------------------------------------------------------
-// MIDI-kanalen rechtzetten
+// Fixing the MIDI channels
 // ---------------------------------------------------------------------------
 
 #[derive(Debug)]
@@ -1229,16 +1293,16 @@ fn parse_track(body: &[u8]) -> Result<Vec<Ev>, String> {
     while i < body.len() {
         let mut delta: u32 = 0;
         loop {
-            let b = *body.get(i).ok_or("MIDI-track eindigt midden in een delta")?;
+            let b = *body.get(i).ok_or("MIDI track ends in the middle of a delta")?;
             i += 1;
             delta = (delta << 7) | (b & 0x7F) as u32;
             if b & 0x80 == 0 {
                 break;
             }
         }
-        // Let op: bij running status wijst i naar het eerste databyte, dus hier
-        // nog niet ophogen.
-        let byte = *body.get(i).ok_or("MIDI-track eindigt midden in een event")?;
+        // Note: with running status i points at the first data byte, so
+        // do not increment here yet.
+        let byte = *body.get(i).ok_or("MIDI track ends in the middle of an event")?;
         if byte == 0xFF {
             i += 1;
             let mtype = *body.get(i).ok_or("meta zonder type")?;
@@ -1283,7 +1347,7 @@ fn parse_track(body: &[u8]) -> Result<Vec<Ev>, String> {
     Ok(events)
 }
 
-/// Leest een variabele lengte; geeft (waarde, index na de bytes).
+/// Reads a variable length; returns (value, index after the bytes).
 fn read_vlq(body: &[u8], mut i: usize) -> Result<(u32, usize), String> {
     let mut len: u32 = 0;
     loop {
@@ -1296,12 +1360,12 @@ fn read_vlq(body: &[u8], mut i: usize) -> Result<(u32, usize), String> {
     }
 }
 
-/// Elke partij een eigen kanaal; stille partijen gaan uit de MIDI.
+/// Every part gets its own channel; silent parts leave the MIDI.
 ///
-/// MuseScore zet soms twee partijen op hetzelfde kanaal (blokfluit en leadgitaar
-/// in de testscore); in een format-1 MIDI wint dan de laatste programmawijziging
-/// en klinkt de ene partij als de andere. Kanaalevents van kanalen zonder noten
-/// (de extra klankvarianten per instrument) vervallen daarom.
+/// MuseScore sometimes puts two parts on the same channel (recorder and lead
+/// guitar in the test score); in a format-1 MIDI the last program change wins
+/// and one part sounds like the other. Channel events of channels without notes
+/// (the extra sound variants per instrument) are dropped for that reason.
 pub fn normalize_midi_channels(
     path: &Path,
     silent_parts: &[usize],
@@ -1329,7 +1393,7 @@ pub fn normalize_midi_channels(
         let len = be_u32(&data, pos + 4).unwrap_or(0) as usize;
         let body = data
             .get(pos + 8..pos + 8 + len)
-            .ok_or("MIDI-track valt buiten het bestand")?;
+            .ok_or("MIDI track falls outside the file")?;
         parsed.push(parse_track(body)?);
         pos += 8 + len;
     }
@@ -1347,10 +1411,10 @@ pub fn normalize_midi_channels(
         note_channels.push(seen);
     }
 
-    // MuseScore zet er soms een track zonder noten bij (tempo/meta), en MuseScore 3
-    // en 4 doen dat niet hetzelfde. Koppel daarom de tracks met noten, in volgorde,
-    // aan de partijen; alleen dan weten we zeker welke track bij een stille partij
-    // hoort. Klopt het aantal niet, dan blijft de MIDI ongemoeid.
+    // MuseScore sometimes adds a track without notes (tempo/meta), and MuseScore 3
+    // and 4 do not do that the same way. So the tracks with notes are matched, in
+    // order, to the parts; only then we know for sure which track belongs to a
+    // silent part. If the count does not match, the MIDI is left untouched.
     let note_tracks: Vec<usize> = note_channels
         .iter()
         .enumerate()
@@ -1366,7 +1430,7 @@ pub fn normalize_midi_channels(
         _ => {
             if !silent_parts.is_empty() {
                 warn = format!(
-                    "{} track(s) met noten voor {} partij(en): stille partijen zijn niet uit de MIDI gehaald",
+                    "{} track(s) with notes for {} part(s): silent parts were not removed from the MIDI",
                     note_tracks.len(),
                     parts_count.unwrap_or(0)
                 );
@@ -1462,7 +1526,7 @@ pub fn normalize_midi_channels(
     }
     fs::write(path, result).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut msg = format!(
-        "kanalen rechtgezet: {changed} events verplaatst, {dropped} verwijderd, {} partij(en) stil in de MIDI",
+        "channels fixed: {changed} events moved, {dropped} dropped, {} part(s) silent in the MIDI",
         silent.len()
     );
     if !warn.is_empty() {
@@ -1473,10 +1537,10 @@ pub fn normalize_midi_channels(
 }
 
 // ---------------------------------------------------------------------------
-// Opruimen
+// Cleanup
 // ---------------------------------------------------------------------------
 
-/// Werkmappen van een afgebroken export (ouder dan een dag) verwijderen.
+/// Remove work folders of an interrupted export (older than a day).
 pub fn sweep_old_temp(log: &Log) -> usize {
     let temp = std::env::temp_dir();
     let now = SystemTime::now();
@@ -1509,7 +1573,7 @@ pub fn sweep_old_temp(log: &Log) -> usize {
     removed
 }
 
-/// Uitvoer van een vorige export die niet meer bij deze hoort, verwijderen.
+/// Remove output of a previous export that no longer belongs to this one.
 fn prune_output(outdir: &Path, keep_pages: usize, keep_midi: bool) -> usize {
     let mut removed = 0;
     let Ok(entries) = fs::read_dir(outdir) else {
@@ -1545,7 +1609,7 @@ fn png_size(path: &Path) -> Result<(u32, u32), String> {
     f.read_exact(&mut head)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     if &head[0..8] != b"\x89PNG\r\n\x1a\n" {
-        return Err(format!("{} is geen PNG", path.display()));
+        return Err(format!("{} is not a PNG", path.display()));
     }
     let w = u32::from_be_bytes([head[16], head[17], head[18], head[19]]);
     let h = u32::from_be_bytes([head[20], head[21], head[22], head[23]]);
@@ -1572,8 +1636,8 @@ fn source_stamp(score: &Path) -> (u64, u64) {
     }
 }
 
-/// Is de bestaande uitvoer al precies wat deze aanvraag zou maken?
-#[allow(dead_code)] // alleen de plugin gebruikt dit, de losse tool niet
+/// Is the existing output already exactly what this request would make?
+#[allow(dead_code)] // only the plugin uses this, not the command-line tool
 pub fn up_to_date(
     outdir: &Path,
     score: &str,
@@ -1634,7 +1698,7 @@ pub fn up_to_date(
 }
 
 // ---------------------------------------------------------------------------
-// De export zelf
+// The export itself
 // ---------------------------------------------------------------------------
 
 pub struct Request<'a> {
@@ -1645,7 +1709,7 @@ pub struct Request<'a> {
     pub dpi: u32,
 }
 
-/// Werkmap die zichzelf opruimt, ook als de export met een fout stopt.
+/// Work folder that cleans itself up, also when the export stops with an error.
 struct TempDir(PathBuf);
 
 impl Drop for TempDir {
@@ -1659,7 +1723,7 @@ pub struct Summary {
     pub measures: usize,
     pub duration: f64,
     pub seconds: f64,
-    /// 3 of 4: welke MuseScore deze export deed.
+    /// 3 or 4: which MuseScore did this export.
     pub engine_major: u32,
 }
 
@@ -1687,26 +1751,26 @@ pub fn export(
     progress("1/5  Score voorbereiden...");
 
     if !score.is_file() {
-        return Err(format!("Score niet gevonden:\n  {}", score.display()));
+        return Err(format!("Score not found:\n  {}", score.display()));
     }
     fs::create_dir_all(req.outdir).map_err(|e| format!("{}: {e}", req.outdir.display()))?;
     sweep_old_temp(log);
 
-    // Eerst kijken welk formaat het bestand is, dan pas kiezen welke MuseScore
-    // erbij past - zo kan de melding zeggen wat er precies niet klopt.
+    // First look at the file's format, then pick which MuseScore
+    // fits - that way the message can say exactly what is wrong.
     let (files, name) = read_score(score).map_err(|e| {
         format!(
-            "Kan de partituur niet lezen:\n  {}\n{e}\n\nIs dit een MuseScore-bestand (.mscz of .mscx)?",
+            "Cannot read the score:\n  {}\n{e}\n\nIs this a MuseScore file (.mscz or .mscx)?",
             score.display()
         )
     })?;
     let mscx_text = get(&files, &name)
-        .ok_or_else(|| format!("Het bestand bevat geen leesbare partituur ({name})."))?;
+        .ok_or_else(|| format!("The file contains no readable score ({name})."))?;
     let ver = score_version(&mscx_text);
     if ver <= 0.0 {
         return Err(format!(
-            "Onbekend MuseScore-formaat in {}:\nDe partituur vermeldt geen versie.\n\
-             Open hem in MuseScore en sla hem opnieuw op.",
+            "Unknown MuseScore format in {}:\nThe score does not mention a version.\n\
+             Open it in MuseScore and save it again.",
             score.display()
         ));
     }
@@ -1715,7 +1779,7 @@ pub fn export(
         "export gevraagd: {} (hide {:?}, mute {:?}, {} dpi)",
         req.score, req.hide, req.mute, req.dpi
     ));
-    log.line(&format!("bestand: MuseScore-formaat {ver:.2}"));
+    log.line(&format!("file: MuseScore format {ver:.2}"));
 
     let engine = pick_engine(ver).map_err(|e| {
         format!(
@@ -1736,17 +1800,17 @@ pub fn export(
 
     if ver >= 4.0 {
         fs::copy(score, &base).map_err(|e| format!("{}: {e}", base.display()))?;
-        log.line("formaat 4.x - geen omzetting nodig");
+        log.line("format 4.x - no conversion needed");
     } else if engine.major == 3 {
-        // MuseScore 3 leest het bestand zelf; omzetten zou hier alleen maar de
-        // layout veranderen.
+        // MuseScore 3 reads the file itself; converting would only
+        // change the layout.
         fs::copy(score, &base).map_err(|e| format!("{}: {e}", base.display()))?;
         log.line(&format!(
-            "formaat {ver:.2} - MuseScore 3 leest dit bestand zelf, geen omzetting"
+            "format {ver:.2} - MuseScore 3 reads this file itself, no conversion"
         ));
     } else {
-        log.line(&format!("formaat {ver:.2} - omzetten naar MuseScore 4"));
-        progress("     omzetten naar MuseScore 4-formaat...");
+        log.line(&format!("format {ver:.2} - converting to MuseScore 4"));
+        progress("     converting to MuseScore 4 format...");
         let args = vec![
             "-o".to_string(),
             base.display().to_string(),
@@ -1755,7 +1819,7 @@ pub fn export(
         let res = run(log, &ms, &args, wd, Duration::from_secs(1800))?;
         if !base.exists() {
             return Err(format!(
-                "Omzetten naar MuseScore 4-formaat mislukt (code {}).\n{}\n\nBestand: {}",
+                "Converting to MuseScore 4 format failed (code {}).\n{}\n\nFile: {}",
                 res.code,
                 first_text(&res),
                 score.display()
@@ -1765,11 +1829,11 @@ pub fn export(
 
     let info = read_info(&base)?;
     if info.parts.is_empty() {
-        return Err("Geen partijen gevonden in deze score.".to_string());
+        return Err("No parts found in this score.".to_string());
     }
-    // Partij-id's gelden per score. Wissel je van song, dan blijven de id's van
-    // de vorige in ui.json staan; die negeren we in plaats van de export te laten
-    // mislukken (dat gaf eerder "code 1" bij het opnieuw importeren).
+    // Part ids are per score. When you switch song, the ids of the
+    // previous one stay in ui.json; we ignore them instead of letting the
+    // export fail (that used to give "code 1" when importing again).
     let known: BTreeSet<&str> = info.parts.iter().map(|p| p.id.as_str()).collect();
     let keep = |ids: &[String]| -> Vec<String> {
         ids.iter()
@@ -1788,73 +1852,73 @@ pub fn export(
         .collect();
     if !unknown.is_empty() {
         log.line(&format!(
-            "LET OP partij-id('s) {:?} bestaan niet in deze score - genegeerd",
+            "NOTE part id(s) {:?} do not exist in this score - ignored",
             unknown
         ));
     }
 
-    let werk = wd.join("werk.mscz");
+    let work_copy = wd.join("work.mscz");
     let ms3 = engine.major == 3;
-    build_work(&base, &werk, &info, &hide_eff, &mute_eff, ms3, log)?;
+    build_work(&base, &work_copy, &info, &hide_eff, &mute_eff, ms3, log)?;
 
-    // 2. Pagina's.
-    progress("2/5  Pagina's renderen...");
-    let pages = render_pages(&ms, &werk, &wd.join("paginas"), req.dpi, log, wd)?;
-    log.line(&format!("{} pagina's gerenderd", pages.len()));
+    // 2. Pages.
+    progress("2/5  Rendering pages...");
+    let pages = render_pages(&ms, &work_copy, &wd.join("paginas"), req.dpi, log, wd)?;
+    log.line(&format!("{} pages rendered", pages.len()));
 
-    // 3. Maatposities en tijden.
-    progress("3/5  Maatposities en tijden...");
-    let (mpos, events) = export_mpos(&ms, &werk, &wd.join("werk.mpos"), log, wd)?;
+    // 3. Bar positions and times.
+    progress("3/5  Bar positions and times...");
+    let (mpos, events) = export_mpos(&ms, &work_copy, &wd.join("work_copy.mpos"), log, wd)?;
     if mpos.is_empty() {
-        return Err("Geen maatposities in de mpos-export.".to_string());
+        return Err("No bar positions in the mpos export.".to_string());
     }
-    // De klank komt bij MuseScore 3 uit de volledige score (score.mid), en een
-    // tempo- of maatsoortteken kan op een verborgen staf staan. De tijden komen
-    // daarom ook uit de volledige score; anders loopt de cursor naast de klank.
-    // (Gemeten: 120 in plaats van 210 bpm nadat de partij met het tempoteken was
-    // verborgen - de cursor ging daardoor bijna twee keer zo traag.)
+    // With MuseScore 3 the sound comes from the full score (score.mid), and a
+    // tempo or time signature mark can sit on a hidden staff. The times therefore
+    // also come from the full score; otherwise the cursor runs beside the sound.
+    // (Measured: 120 instead of 210 bpm after the part with the tempo mark was
+    // hidden - that made the cursor almost twice as slow.)
     let events = if ms3 && !hide_eff.is_empty() {
         let (basis_mpos, basis_events) =
             export_mpos(&ms, &base, &wd.join("basis.mpos"), log, wd)?;
         if basis_mpos.len() == mpos.len() {
-            log.line("     tijden uit de volledige score (tempo en maatsoort bij de klank)");
+            log.line("     times from the full score (tempo and time signature with the sound)");
             basis_events
         } else {
-            log.line("     LET OP tijden uit de werkversie: aantal maten verschilt");
+            log.line("     NOTE times from the working copy: number of bars differs");
             events
         }
     } else {
         events
     };
     let n = mpos.len();
-    let (times, duration, bron) = if events.len() * 10 >= n * 9 {
+    let (times, duration, source) = if events.len() * 10 >= n * 9 {
         let times: Vec<f64> = mpos.iter().map(|m| *events.get(&m.id).unwrap_or(&0.0)).collect();
         let dur = events.values().cloned().fold(0.0f64, f64::max);
-        (times, dur, "afspeeltijden van MuseScore")
+        (times, dur, "playback times from MuseScore")
     } else {
         let (starts, dur) = score_timing(&info.mscx)?;
         let times: Vec<f64> = mpos
             .iter()
             .map(|m| starts.get(m.id as usize).copied().unwrap_or(dur))
             .collect();
-        (times, dur, "berekend uit tempo en maatsoort")
+        (times, dur, "computed from tempo and time signature")
     };
-    // De events geven de *start* van elke maat; de duur van de slotmaat valt
-    // daar buiten. Zonder dit eindigt de tijdlijn op de start van de laatste
-    // maat en wordt die maat overgeslagen. De lengte van de voorlaatste maat is
-    // de beste schatting voor de slotmaat: het tempo staat in de partituur.
+    // The events give the *start* of every bar; the length of the last bar falls
+    // outside that. Without this the timeline ends at the start of the last
+    // bar and that bar is skipped. The length of the second to last bar is
+    // the best estimate for the last bar: the tempo is in the score.
     let einde = score_timing(&info.mscx).ok().map(|(_, d)| d).unwrap_or(0.0);
-    let stap = match times.len() {
+    let step = match times.len() {
         n if n >= 2 => (times[n - 1] - times[n - 2]).clamp(0.05, 30.0),
         _ => 0.0,
     };
-    let laatste = times.last().copied().unwrap_or(0.0);
-    let duration = duration.max(einde).max(laatste + stap);
+    let last_start = times.last().copied().unwrap_or(0.0);
+    let duration = duration.max(einde).max(last_start + step);
     log.line(&format!(
-        "tijdlijn: slotmaat start {laatste:.3} s, lengte {stap:.3} s, einde {duration:.3} s"
+        "timeline: last bar starts {last_start:.3} s, length {step:.3} s, end {duration:.3} s"
     ));
     log.line(&format!(
-        "{n} maten, {duration:.1} s ({bron}), events {}",
+        "{n} bars, {duration:.1} s ({source}), events {}",
         events.len()
     ));
 
@@ -1862,19 +1926,19 @@ pub fn export(
     let shift = if pmax >= pages.len() as i64 { 1 } else { 0 };
     if pmax - shift >= pages.len() as i64 {
         return Err(format!(
-            "mpos verwijst naar pagina {pmax}, maar er zijn {} pagina's.",
+            "mpos refers to page {pmax}, but there are {} pages.",
             pages.len()
         ));
     }
 
-    // 4. MIDI voor de eigen klank.
+    // 4. MIDI for the plugin audio.
     progress("4/5  MIDI exporteren...");
     let midi_path = req.outdir.join("score.mid");
     let _ = fs::remove_file(&midi_path);
-    // Voor MuseScore 3 komt de MIDI uit de volledige score: verborgen partijen
-    // zijn daar uit de werkversie verdwenen, maar moeten wel kunnen klinken.
-    // Welke partijen stil moeten zijn, halen we er zelf uit (zie hierboven).
-    let midi_src = if ms3 { &base } else { &werk };
+    // For MuseScore 3 the MIDI comes from the full score: hidden parts
+    // are gone from the working copy there, but must still be able to sound.
+    // Which parts must be silent we remove ourselves (see above).
+    let midi_src = if ms3 { &base } else { &work_copy };
     let args = vec![
         "-o".to_string(),
         midi_path.display().to_string(),
@@ -1888,7 +1952,7 @@ pub fn export(
             if ok {
                 if res.code != 0 {
                     log.line(&format!(
-                        "LET OP MuseScore gaf code {} bij de MIDI-export, maar score.mid bestaat - doorgegaan",
+                        "NOTE MuseScore returned code {} for the MIDI export, but score.mid exists - continued",
                         res.code
                     ));
                 }
@@ -1901,7 +1965,7 @@ pub fn export(
                     .collect();
                 if let Ok(hdr) = fs::read(&midi_path) {
                     log.line(&format!(
-                        "     MIDI: fmt={:?} tracks={:?} partijen={} stil={:?}",
+                        "     MIDI: fmt={:?} tracks={:?} parts={} silent={:?}",
                         be_u16(&hdr, 8),
                         be_u16(&hdr, 10),
                         info.parts.len(),
@@ -1911,22 +1975,22 @@ pub fn export(
                 match normalize_midi_channels(&midi_path, &silent, Some(info.parts.len())) {
                     Ok(Some(msg)) => log.line(&format!("     {msg}")),
                     Ok(None) => log.line("     MIDI ongewijzigd"),
-                    Err(e) => log.line(&format!("     MIDI niet genormaliseerd: {e}")),
+                    Err(e) => log.line(&format!("     MIDI not normalised: {e}")),
                 }
                 midi_name = Some("score.mid".to_string());
             } else {
                 log.line(&format!(
-                    "MIDI-export mislukt (code {}): {}",
+                    "MIDI export failed (code {}): {}",
                     res.code,
                     first_text(&res)
                 ));
-                progress("     MIDI-export mislukt; de plugin kan geen eigen klank maken.");
+                progress("     MIDI export failed; the plugin cannot make plugin audio.");
             }
         }
-        Err(e) => log.line(&format!("MIDI-export mislukt: {e}")),
+        Err(e) => log.line(&format!("MIDI export failed: {e}")),
     }
 
-    // 5. Wegschrijven.
+    // 5. Writing out.
     progress("5/5  Wegschrijven...");
     let mut page_meta = Vec::with_capacity(pages.len());
     for (k, src) in pages.iter().enumerate() {
@@ -1941,7 +2005,7 @@ pub fn export(
 
     let pruned = prune_output(req.outdir, page_meta.len(), midi_name.is_some());
     if pruned > 0 {
-        log.line(&format!("{pruned} bestand(en) van de vorige export opgeruimd"));
+        log.line(&format!("{pruned} file(s) from the previous export cleaned up"));
     }
 
     let measures: Vec<serde_json::Value> = mpos
@@ -1980,7 +2044,7 @@ pub fn export(
     let tmp = req.outdir.join("viewer.json.tmp");
     let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
     fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    // Atomaire omzetting: de plugin leest nooit een half bestand.
+    // Atomic replace: the plugin never reads half a file.
     fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
 
     let seconds = start.elapsed().as_secs_f64();
@@ -1992,11 +2056,11 @@ pub fn export(
         engine_major: engine.major,
     };
     log.line(&format!(
-        "KLAAR {} pagina's, {} maten, {duration:.1} s, {seconds:.1} s werk",
+        "DONE {} pages, {} bars, {duration:.1} s, {seconds:.1} s of work",
         summary.pages, summary.measures
     ));
     progress(&format!(
-        "Export klaar (MuseScore {}): {} pagina's, {} maten, {:.1} s",
+        "Export done (MuseScore {}): {} pages, {} bars, {:.1} s",
         summary.engine_major, summary.pages, summary.measures, duration
     ));
     Ok(summary)

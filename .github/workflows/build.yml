@@ -1,0 +1,51 @@
+name: build
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: plugin
+
+      # The runner's MSVC toolchain needs no dlltool; that workaround
+      # (C:\s2vbin) is only for the gnu toolchain on a local machine.
+      - name: Bouwen
+        working-directory: plugin
+        run: cargo build --release --locked
+
+      - name: Bundel en zip
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path plugin/Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
+          $name = "S2V Viewer"
+          $dir = "dist/$name.vst3/Contents/x86_64-win"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          # The binary inside the bundle must have the same name as the bundle.
+          Copy-Item "plugin/target/release/s2v_viewer.dll" "$dir/$name.vst3"
+          Copy-Item "plugin/target/release/s2v_export.exe" "dist/s2v_export.exe"
+          Copy-Item README.md, LICENSE -Destination dist
+          Compress-Archive -Path "dist/*" -DestinationPath "S2V-Viewer-$version-win64.zip"
+          "ZIP=S2V-Viewer-$version-win64.zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: S2V-Viewer-win64
+          path: S2V-Viewer-*-win64.zip
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: S2V-Viewer-*-win64.zip
+          generate_release_notes: true

@@ -1,5 +1,5 @@
-//! Exporteert een score zonder host: `s2v_export <score.mscz> [opties]`.
-//! Gebruikt exact dezelfde code als de plugin (`export.rs`).
+//! Exports a score without a host: `s2v_export <score.mscz> [options]`.
+//! Uses exactly the same code as the plugin (`export.rs`).
 
 #[path = "../export.rs"]
 mod export;
@@ -10,7 +10,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
         println!(
-            "gebruik: s2v_export <score.mscz|.mscx> [--hide 1,4] [--mute 4] [--dpi 200] [--out MAP] [--force]"
+            "usage: s2v_export <score.mscz|.mscx> [--hide 1,4] [--mute 4] [--dpi 200] [--out DIR] [--force]"
         );
         std::process::exit(if args.is_empty() { 1 } else { 0 });
     }
@@ -53,7 +53,7 @@ fn main() {
 
     let log = export::Log::new(&outdir);
     if !force && export::up_to_date(&outdir, &score, &hide, &mute, dpi) {
-        println!("Al bijgewerkt: niets veranderd sinds de vorige export");
+        println!("Already up to date: nothing changed since the last export");
         return;
     }
     let req = export::Request {
@@ -67,13 +67,13 @@ fn main() {
     match export::export(&req, &log, &mut progress) {
         Ok(s) => {
             println!(
-                "Klaar: {} pagina's, {} maten, {:.1} s muziek, in {:.1} s",
+                "Done: {} pages, {} bars, {:.1} s of music, in {:.1} s",
                 s.pages, s.measures, s.duration, s.seconds
             );
         }
         Err(e) => {
-            log.line(&format!("EXPORT MISLUKT: {}", e.replace('\n', " | ")));
-            eprintln!("Fout: {e}");
+            log.line(&format!("EXPORT FAILED: {}", e.replace('\n', " | ")));
+            eprintln!("Error: {e}");
             eprintln!("log: {}", log.path().display());
             std::process::exit(1);
         }
