@@ -34,7 +34,7 @@ Tested with Waveform 13 on Windows x64.
 | Sound | a `.sf3`/`.sf2` soundfont, only for plugin audio |
 
 MuseScore and the soundfont are not bundled: the plugin uses the ones on your
-system. It looks for them itself; see [MuseScore and soundfont](#museoscore-and-soundfont).
+system. It looks for them itself; see [MuseScore and soundfont](#musescore-and-soundfont).
 
 ## Install
 
